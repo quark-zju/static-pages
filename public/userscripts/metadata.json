@@ -8,5 +8,10 @@
     "name": "Disable continuous play",
     "description": "打开哔哩哔哩或 YouTube 视频页时，关闭自动连播，避免自动播放下一个视频。",
     "file": "disable-continuous-play.user.js"
+  },
+  {
+    "name": "Video Super Resolution",
+    "description": "使用 CuNNy 和 WebGPU 实时增强网页视频，把宽和高各放大两倍。可在视频右上角选择五档质量。需要支持 shader-f16 的 WebGPU 浏览器与设备。",
+    "file": "video-super-resolution.user.js"
   }
 ]
