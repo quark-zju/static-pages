@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Userscripts</title>
+  <style>
+    :root {
+      --gh-bg: #f6f8fa;
+      --gh-surface: #ffffff;
+      --gh-border: #d0d7de;
+      --gh-text: #24292f;
+      --gh-muted: #57606a;
+      --gh-blue: #0969da;
+      --gh-blue-hover: #0860ca;
+    }
+
+    body {
+      margin: 0;
+      background: var(--gh-bg);
+      color: var(--gh-text);
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: clamp(24px, 6vw, 56px) 20px;
+    }
+
+    a { color: var(--gh-blue); }
+    h1 { margin: 16px 0 0; font-size: clamp(28px, 5vw, 40px); }
+    p { margin: 8px 0 0; color: var(--gh-muted); }
+
+    ul {
+      display: grid;
+      gap: 12px;
+      margin: 24px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    li {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px 24px;
+      padding: 20px;
+      background: var(--gh-surface);
+      border: 1px solid var(--gh-border);
+      border-radius: 10px;
+    }
+
+    .details { flex: 1 1 260px; min-width: 0; }
+    h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+
+    .install {
+      padding: 6px 14px;
+      border-radius: 6px;
+      background: var(--gh-blue);
+      color: var(--gh-surface);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .install:hover { background: var(--gh-blue-hover); }
+    a:focus-visible { outline: 2px solid var(--gh-blue); outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="../">返回项目导航</a>
+    <h1>Userscripts</h1>
+    <p>请先在浏览器中启用用户脚本管理器，例如 Tampermonkey。</p>
+    <p id="status" role="status"></p>
+    <ul id="scripts" aria-label="用户脚本"></ul>
+    <noscript><p>请启用 JavaScript 以查看脚本列表。</p></noscript>
+  </main>
+
+  <script type="module">
+    const list = document.querySelector('#scripts');
+    const status = document.querySelector('#status');
+    status.textContent = '正在加载脚本列表…';
+
+    function renderScript({ name, description, file }) {
+      const item = document.createElement('li');
+      const details = document.createElement('div');
+      details.className = 'details';
+      const title = document.createElement('h2');
+      title.textContent = name;
+      const summary = document.createElement('p');
+      summary.textContent = description;
+      details.append(title, summary);
+
+      const install = document.createElement('a');
+      install.className = 'install';
+      install.href = `./${file}`;
+      install.textContent = '安装';
+      install.setAttribute('aria-label', `安装 ${name}`);
+      item.append(details, install);
+      return item;
+    }
+
+    try {
+      const response = await fetch('./metadata.json');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const scripts = await response.json();
+      list.replaceChildren(...scripts.map(renderScript));
+      status.textContent = scripts.length ? '' : '暂无可安装的脚本。';
+    } catch {
+      status.textContent = '无法加载脚本列表，请刷新页面后重试。';
+    }
+  </script>
+</body>
+</html>

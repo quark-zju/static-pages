@@ -1,0 +1,7 @@
+[
+  {
+    "name": "Imperial selection to metric",
+    "description": "在 Home Depot 和 Amazon 美国站选中英制长度或尺寸时，在选区旁显示公制换算。例如，选中 1/4 in. x 3 ft. 会显示 6.35 mm × 91.44 cm。",
+    "file": "imperial-selection.user.js"
+  }
+]
