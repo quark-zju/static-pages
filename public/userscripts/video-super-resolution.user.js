@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.7.1
+// @version      0.8.0
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10529,8 +10529,8 @@ fn computeMain(
 
   const format = 'rgba16float';
   const workgroupSize = 8;
-  const reuseTileSize = 32;
-  const reuseAnchorInterval = 250;
+  const maskBlockSize = 32;
+  const maskStatsBytes = 8;
   const presentationVertex = `
     @vertex
     fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -10556,96 +10556,90 @@ fn computeMain(
     }
   `;
 
-  const tileDifference = `
+  const compareFrames = `
+    struct FrameMask {
+      dirtyPixels: atomic<u32>,
+      dense: u32,
+      blocks: array<u32>,
+    }
     @group(0) @binding(0) var current: texture_2d<f32>;
-    @group(0) @binding(1) var anchor: texture_2d<f32>;
-    @group(0) @binding(2) var<storage, read_write> stableTiles: array<u32>;
-    var<workgroup> differences: array<vec3f, 64>;
-    const tileSize = ${reuseTileSize}u;
-    const halo = 4u;
-    const luma = vec3f(0.2126, 0.7152, 0.0722);
+    @group(0) @binding(1) var previous: texture_2d<f32>;
+    @group(0) @binding(2) var<storage, read_write> mask: FrameMask;
+    @group(0) @binding(3) var<storage, read_write> dispatchSize: array<u32, 3>;
+    var<workgroup> different: atomic<u32>;
+    const blockSize = ${maskBlockSize}u;
 
     @compute @workgroup_size(8, 8)
-    fn classify(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u,
-                @builtin(local_invocation_index) lane: u32) {
+    fn scan(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u,
+            @builtin(local_invocation_index) lane: u32) {
       let size = textureDimensions(current);
-      let tile = group.xy * tileSize;
-      let start = max(tile, vec2u(halo)) - vec2u(halo);
-      let end = min(size, tile + vec2u(tileSize + halo));
-      var total = 0.0;
-      var peak = 0.0;
-      var count = 0.0;
+      let start = group.xy * blockSize;
+      let end = min(size, start + blockSize);
       for (var y = start.y + local.y; y < end.y; y += 8u) {
         for (var x = start.x + local.x; x < end.x; x += 8u) {
           let p = vec2u(x, y);
-          let delta = abs(dot(textureLoad(current, p, 0).rgb - textureLoad(anchor, p, 0).rgb, luma));
-          total += delta;
-          peak = max(peak, delta);
-          count += 1.0;
+          if (any(textureLoad(current, p, 0).rgb != textureLoad(previous, p, 0).rgb)) {
+            atomicOr(&different, 1u);
+            break;
+          }
         }
+        if (atomicLoad(&different) != 0u) { break; }
       }
-      differences[lane] = vec3f(total, peak, count);
       workgroupBarrier();
-      for (var stride = 32u; stride > 0u; stride /= 2u) {
-        if (lane < stride) {
-          let a = differences[lane];
-          let b = differences[lane + stride];
-          differences[lane] = vec3f(a.x + b.x, max(a.y, b.y), a.z + b.z);
-        }
-        workgroupBarrier();
-      }
       if (lane == 0u) {
-        let d = differences[0];
-        let stable = d.x <= d.z * (3.0 / 255.0) && d.y <= 20.0 / 255.0;
-        let columns = (size.x + tileSize - 1u) / tileSize;
-        stableTiles[group.y * columns + group.x] = select(0u, 1u, stable);
+        let dirty = atomicLoad(&different);
+        let columns = (size.x + blockSize - 1u) / blockSize;
+        mask.blocks[group.y * columns + group.x] = dirty;
+        if (dirty != 0u) {
+          let extent = end - start;
+          atomicAdd(&mask.dirtyPixels, extent.x * extent.y);
+        }
       }
     }
-  `;
-  const reusePresentation = `
-    @group(0) @binding(0) var linearSampler: sampler;
-    @group(0) @binding(1) var current: texture_2d<f32>;
-    @group(0) @binding(2) var anchor: texture_2d<f32>;
-    @group(0) @binding(3) var enhancedLuma: texture_2d<f32>;
-    @group(0) @binding(4) var<storage, read> stableTiles: array<u32>;
-    const tileSize = ${reuseTileSize}u;
 
-    ${presentationVertex}
-
-    fn stable(tile: vec2i, grid: vec2i) -> bool {
-      let coord = clamp(tile, vec2i(0), grid - 1);
-      return stableTiles[coord.y * grid.x + coord.x] != 0u;
-    }
-
-    @fragment
-    fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    @compute @workgroup_size(1)
+    fn chooseDispatch() {
       let size = textureDimensions(current);
-      let uv = position.xy / (2.0 * vec2f(size));
-      let rgb = textureSampleLevel(current, linearSampler, uv, 0.0).rgb;
-      let tile = vec2i(vec2u(position.xy) / (2u * tileSize));
-      let grid = vec2i((size + tileSize - 1u) / tileSize);
-      if (!stable(tile, grid)) {
-        return vec4f(rgb, 1);
-      }
-
-      // Fade the reused detail near edges shared with a changed tile.
-      let edge = position.xy * 0.5 - vec2f(tile) * f32(tileSize);
-      let blend = 4.0;
-      var weight = 1.0;
-      if (edge.x < blend && !stable(tile + vec2i(-1, 0), grid)) { weight = min(weight, edge.x / blend); }
-      if (edge.y < blend && !stable(tile + vec2i(0, -1), grid)) { weight = min(weight, edge.y / blend); }
-      let far = vec2f(f32(tileSize)) - edge;
-      if (far.x < blend && !stable(tile + vec2i(1, 0), grid)) { weight = min(weight, far.x / blend); }
-      if (far.y < blend && !stable(tile + vec2i(0, 1), grid)) { weight = min(weight, far.y / blend); }
-      let reference = textureSampleLevel(anchor, linearSampler, uv, 0.0).rgb;
-      let luma = dot(reference, vec3f(0.2126, 0.7152, 0.0722));
-      let detail = textureLoad(enhancedLuma, vec2i(position.xy), 0).r - luma;
-      return vec4f(clamp(rgb + vec3f(detail * weight), vec3f(0), vec3f(1)), 1);
+      let dirty = atomicLoad(&mask.dirtyPixels);
+      // A conservative prototype threshold. Dense frames use the original full convolution.
+      mask.dense = select(0u, 1u, dirty * 2u >= size.x * size.y);
+      dispatchSize[0] = select(0u, (size.x + ${workgroupSize - 1}u) / ${workgroupSize}u, dirty != 0u);
+      dispatchSize[1] = (size.y + ${workgroupSize - 1}u) / ${workgroupSize}u;
+      dispatchSize[2] = 1u;
     }
   `;
 
-  async function createPipelines(device, canvasFormat, shaders) {
-    const compute = await Promise.all(shaders.map((code, index) => {
+  function maskedShader(code, binding, radius) {
+    const mask = `
+      struct FrameMask {
+        dirtyPixels: u32,
+        dense: u32,
+        blocks: array<u32>,
+      }
+      @group(0) @binding(${binding}) var<storage, read> mask: FrameMask;
+      fn needsConvolution(pixel: vec2u, size: vec2u) -> bool {
+        if (mask.dense != 0u) { return true; }
+        let blockSize = ${maskBlockSize}u;
+        let columns = (size.x + blockSize - 1u) / blockSize;
+        let own = pixel / blockSize;
+        if (mask.blocks[own.y * columns + own.x] != 0u) { return true; }
+        let radius = vec2u(${radius}u);
+        let first = (max(pixel, radius) - radius) / blockSize;
+        let last = min(pixel + radius, size - 1u) / blockSize;
+        for (var y = first.y; y <= last.y; y++) {
+          for (var x = first.x; x <= last.x; x++) {
+            if (mask.blocks[y * columns + x] != 0u) { return true; }
+          }
+        }
+        return false;
+      }
+    `;
+    return code.replace('@compute', mask + '\n@compute')
+      .replace('  let outBase =', '  if (!needsConvolution(pixel.xy, sourceSize)) { return; }\n  let outBase =');
+  }
+
+  function createConvolutions(device, shaders, masked = false) {
+    return Promise.all(shaders.map((code, index) => {
       const count = index === 0 ? 1 : 2;
       const visibility = GPUShaderStage.COMPUTE;
       const bindings = Array.from({ length: count }, (_, binding) => ({
@@ -10655,13 +10649,21 @@ fn computeMain(
         { binding: count, visibility, sampler: { type: 'filtering' } },
         { binding: count + 1, visibility, storageTexture: { format } },
       );
+      if (masked) bindings.push({ binding: count + 2, visibility, buffer: { type: 'read-only-storage' } });
+      // Output validity expands by one source pixel per convolution. Intermediate
+      // stages need additional pixels so the final dirty region has fresh inputs.
+      const source = masked ? maskedShader(code, count + 2, 2 * shaders.length - index - 1) : code;
       const bindGroupLayout = device.createBindGroupLayout({ entries: bindings });
       return device.createComputePipelineAsync({
         label: `CuNNy stage ${index}`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
-        compute: { module: device.createShaderModule({ code }), entryPoint: 'computeMain' },
+        compute: { module: device.createShaderModule({ code: source }), entryPoint: 'computeMain' },
       });
     }));
+  }
+
+  async function createPipelines(device, canvasFormat, shaders) {
+    const compute = await createConvolutions(device, shaders);
     const shader = device.createShaderModule({ code: presentation });
     const render = await device.createRenderPipelineAsync({
       layout: 'auto',
@@ -10678,96 +10680,146 @@ fn computeMain(
     });
   }
 
-  async function createReusePipelines(device, canvasFormat) {
-    const compare = device.createShaderModule({ code: tileDifference });
-    const shader = device.createShaderModule({ code: reusePresentation });
-    const [compute, render] = await Promise.all([
-      device.createComputePipelineAsync({ layout: 'auto', compute: { module: compare, entryPoint: 'classify' } }),
-      device.createRenderPipelineAsync({
-        layout: 'auto',
-        vertex: { module: shader, entryPoint: 'vertexMain' },
-        fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: canvasFormat }] },
-      }),
+  async function createSparsePipelines(device, shaders) {
+    const module = device.createShaderModule({ code: compareFrames });
+    const [scan, choose, compute] = await Promise.all([
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'scan' } }),
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'chooseDispatch' } }),
+      createConvolutions(device, shaders, true),
     ]);
-    return { compute, render };
+    return { scan, choose, compute };
   }
 
-  function allocateFrameReuse({ device, sampler, frame, reusePipelines }) {
-    const { width, height, sourceView, enhancedView } = frame;
-    const columns = Math.ceil(width / reuseTileSize);
-    const rows = Math.ceil(height / reuseTileSize);
-    const maskSize = columns * rows * 4;
-    const current = device.createTexture({
+  function createSource(device, { width, height }) {
+    return device.createTexture({
       size: [width, height], format,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    const mask = device.createBuffer({ size: maskSize, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    const readback = device.createBuffer({ size: maskSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const currentView = current.createView();
+  }
+
+  function convolutionBindings(device, sampler, view, features, pipelines, mask) {
+    return features.map((output, index) => {
+      const inputs = index === 0 ? [view] : [features[index - 1], view];
+      const resources = [...inputs, sampler, output];
+      if (mask) resources.push({ buffer: mask });
+      return bind(device, pipelines[index], resources);
+    });
+  }
+
+  function bindFrameSource({ device, sampler, pipelines, frame }, texture) {
+    const { features } = frame;
+    const view = texture.createView();
     return {
-      columns, rows, maskSize, current, mask, readback, nextRead: 0,
-      compare: bind(device, reusePipelines.compute, [currentView, sourceView, { buffer: mask }]),
-      present: bind(device, reusePipelines.render, [sampler, currentView, sourceView, enhancedView, { buffer: mask }]),
-      resources: [current, mask, readback],
+      texture, view,
+      groups: convolutionBindings(device, sampler, view, features, pipelines.compute),
+      present: bind(device, pipelines.render, [sampler, view, features.at(-1)]),
+    };
+  }
+
+  function destroyFrameSparse(frame) {
+    frame?.sparse?.resources.forEach(resource => resource.destroy());
+  }
+
+  function allocateFrameSparse(session) {
+    const { device, sampler, frame, sparsePipelines } = session;
+    const columns = Math.ceil(frame.width / maskBlockSize);
+    const rows = Math.ceil(frame.height / maskBlockSize);
+    const alternate = createSource(device, frame);
+    const mask = device.createBuffer({
+      size: maskStatsBytes + columns * rows * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    const dispatch = device.createBuffer({ size: 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+    const readback = device.createBuffer({ size: maskStatsBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const sources = [frame.source, bindFrameSource(session, alternate)];
+    const inputs = sources.map((source, index) => ({
+      source,
+      scan: device.createBindGroup({
+        layout: sparsePipelines.scan.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: source.view },
+          { binding: 1, resource: sources[1 - index].view },
+          { binding: 2, resource: { buffer: mask } },
+        ],
+      }),
+      choose: device.createBindGroup({
+        layout: sparsePipelines.choose.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: source.view },
+          { binding: 2, resource: { buffer: mask } },
+          { binding: 3, resource: { buffer: dispatch } },
+        ],
+      }),
+      groups: convolutionBindings(device, sampler, source.view, frame.features, sparsePipelines.compute, mask),
+    }));
+    return {
+      inputs, columns, rows, mask, dispatch, readback, nextRead: 0,
+      previousIndex: undefined, resources: [alternate, mask, dispatch, readback],
     };
   }
 
   function allocateFrame(session, width, height) {
-    const { device, sampler, pipelines, scales } = session;
+    const { device, scales } = session;
     const limit = device.limits.maxTextureDimension2D;
     if (scales.some(([x, y]) => width * x > limit || height * y > limit)) {
       throw new Error('此分辨率的 2× 超出设备纹理尺寸上限');
     }
 
-    session.frame?.reuse?.resources.forEach(resource => resource.destroy());
+    destroyFrameSparse(session.frame);
     session.textures.forEach(texture => texture.destroy());
     session.textures = [];
 
-    const usage = GPUTextureUsage.TEXTURE_BINDING;
-    const makeTexture = (w, h, flags) => {
-      const texture = device.createTexture({ size: [w, h], format, usage: usage | flags });
-      session.textures.push(texture);
-      return texture;
-    };
-    // copyExternalImageToTexture requires COPY_DST and RENDER_ATTACHMENT.
-    const source = makeTexture(width, height, GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT);
-    const sourceView = source.createView();
-    let previous = sourceView;
+    let previous;
     const stageViews = new Map();
-    const groups = scales.map(([x, y], index) => {
-      // Each pass only reads the source and the preceding result. Alternate
-      // between two textures of a given shape when consecutive passes share it.
+    const features = scales.map(([x, y], index) => {
+      // Alternate between two textures of a given shape for consecutive passes.
+      // The final feature texture must be independent: it also holds the cache.
       const key = `${x}×${y}`;
       const views = stageViews.get(key) ?? [];
-      let output = views.find(view => view !== previous);
+      const final = index === scales.length - 1;
+      let output = final ? undefined : views.find(view => view !== previous);
       if (!output) {
-        output = makeTexture(width * x, height * y, GPUTextureUsage.STORAGE_BINDING).createView();
-        views.push(output);
-        stageViews.set(key, views);
+        const texture = device.createTexture({
+          size: [width * x, height * y], format,
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        });
+        session.textures.push(texture);
+        output = texture.createView();
+        if (!final) {
+          views.push(output);
+          stageViews.set(key, views);
+        }
       }
-      const inputs = index === 0 ? [sourceView] : [previous, sourceView];
       previous = output;
-      return bind(device, pipelines.compute[index], [...inputs, sampler, output]);
+      return output;
     });
-    session.frame = {
-      width, height, source, sourceView, enhancedView: previous, groups,
-      present: bind(device, pipelines.render, [sampler, sourceView, previous]),
-    };
+    session.frame = { width, height, features };
+    const source = createSource(device, session.frame);
+    session.textures.push(source);
+    session.frame.source = bindFrameSource(session, source);
   }
 
-  function encodeFrame({ device, pipelines, frame }, input, targetView) {
-    const { width, height, source, groups, present } = frame;
-    device.queue.copyExternalImageToTexture({ source: input }, { texture: source }, [width, height]);
-    const encoder = device.createCommandEncoder();
-    for (const [index, pipeline] of pipelines.compute.entries()) {
+  function encodeConvolutions(encoder, pipelines, groups, width, height, dispatch) {
+    for (const [index, pipeline] of pipelines.entries()) {
       const pass = encoder.beginComputePass();
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, groups[index]);
-      // The packed textures still dispatch one thread per source pixel.
-      pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
+      if (dispatch) {
+        pass.dispatchWorkgroupsIndirect(dispatch, 0);
+      } else {
+        // The packed textures dispatch one thread per source pixel.
+        pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
+      }
       pass.end();
     }
-    encodePresentation(encoder, pipelines.render, present, targetView);
+  }
+
+  function encodeFrame({ device, pipelines, frame }, input, targetView, source = frame.source) {
+    const { width, height } = frame;
+    device.queue.copyExternalImageToTexture({ source: input }, { texture: source.texture }, [width, height]);
+    const encoder = device.createCommandEncoder();
+    encodeConvolutions(encoder, pipelines.compute, source.groups, width, height);
+    encodePresentation(encoder, pipelines.render, source.present, targetView);
     return encoder;
   }
 
@@ -10781,17 +10833,25 @@ fn computeMain(
     output.end();
   }
 
-  function encodeReusedFrame({ device, frame, reusePipelines }, input, targetView, collectMask) {
-    const { width, height, reuse } = frame;
-    device.queue.copyExternalImageToTexture({ source: input }, { texture: reuse.current }, [width, height]);
+  function encodeSparseFrame({ device, pipelines, frame, sparsePipelines }, video, target, input, collectStats) {
+    const { width, height, sparse } = frame;
+    const { source, groups } = input;
+    device.queue.copyExternalImageToTexture({ source: video }, { texture: source.texture }, [width, height]);
     const encoder = device.createCommandEncoder();
-    const compare = encoder.beginComputePass();
-    compare.setPipeline(reusePipelines.compute);
-    compare.setBindGroup(0, reuse.compare);
-    compare.dispatchWorkgroups(reuse.columns, reuse.rows);
-    compare.end();
-    encodePresentation(encoder, reusePipelines.render, reuse.present, targetView);
-    if (collectMask) encoder.copyBufferToBuffer(reuse.mask, 0, reuse.readback, 0, reuse.maskSize);
+    encoder.clearBuffer(sparse.mask, 0, maskStatsBytes);
+    const scan = encoder.beginComputePass();
+    scan.setPipeline(sparsePipelines.scan);
+    scan.setBindGroup(0, input.scan);
+    scan.dispatchWorkgroups(sparse.columns, sparse.rows);
+    scan.setPipeline(sparsePipelines.choose);
+    scan.setBindGroup(0, input.choose);
+    scan.dispatchWorkgroups(1);
+    scan.end();
+    encodeConvolutions(encoder, sparsePipelines.compute, groups, width, height, sparse.dispatch);
+    // Untouched pixels are still in the final feature texture. Present the entire
+    // completed frame in one pass using its own source chroma.
+    encodePresentation(encoder, pipelines.render, source.present, target);
+    if (collectStats) encoder.copyBufferToBuffer(sparse.mask, 0, sparse.readback, 0, maskStatsBytes);
     return encoder;
   }
 
@@ -10846,8 +10906,8 @@ fn computeMain(
     orange: '帧率下降超过 2 fps，输出至少 24 fps',
     red: '帧率下降超过 2 fps，输出低于 24 fps',
   };
-  const mixedFramesPreference = 'playback/mixedFrames';
-  let mixedFramesEnabled = true;
+  const sparseFramesPreference = 'playback/sparseFrames';
+  let sparseFramesEnabled = true;
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
   const preferenceChanges = new Map();
@@ -11324,12 +11384,12 @@ fn computeMain(
     const header = element(panel, 'div', 'panel-header');
     const heading = element(header, 'h2', '', 'Presets');
     heading.id = 'cunny-presets';
-    const mixedOption = element(header, 'label', 'panel-option');
-    mixedOption.title = '完整超分跟不上时，稳定区域复用参考帧的超分细节，变化区域用当前帧放大';
-    const mixedFrames = element(mixedOption, 'input');
-    mixedFrames.type = 'checkbox';
-    element(mixedOption, 'span', '', '插帧');
-    mixedFrames.addEventListener('change', () => setMixedFramesPreference(mixedFrames.checked));
+    const sparseOption = element(header, 'label', 'panel-option');
+    sparseOption.title = '复用未变化区域的超分结果，变化区域重新跑完整卷积';
+    const sparseFrames = element(sparseOption, 'input');
+    sparseFrames.type = 'checkbox';
+    element(sparseOption, 'span', '', '稀疏超分');
+    sparseFrames.addEventListener('change', () => setSparseFramesPreference(sparseFrames.checked));
     const compare = element(header, 'button', 'action', '对比');
     compare.type = 'button';
     compare.setAttribute('aria-haspopup', 'dialog');
@@ -11353,7 +11413,7 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 输出比原视频少 2 fps 以内为绿色');
-    state.controls = { host, menu, menuPath, menuPreset, panel, mixedFrames, compare, buttons, stream, status, bars };
+    state.controls = { host, menu, menuPath, menuPreset, panel, sparseFrames, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11405,7 +11465,7 @@ fn computeMain(
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
-    controls.mixedFrames.checked = mixedFramesEnabled;
+    controls.sparseFrames.checked = sparseFramesEnabled;
     controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
     for (const [index, button] of controls.buttons.entries()) {
       button.disabled = !video.videoWidth;
@@ -11423,7 +11483,7 @@ fn computeMain(
 
   function addSample(state, sample, seconds) {
     const { bars } = state.controls;
-    const { source, completed, skipped, totalTime, fullFrames, fullTime, mixedFrames, mixedTime } = sample;
+    const { source, completed, skipped, totalTime, fullFrames, fullTime, sparseFrames, sparseTime } = sample;
     const average = completed ? totalTime / completed : undefined;
     const budget = 1000 * seconds / source;
     const outputFps = completed / seconds;
@@ -11442,55 +11502,58 @@ fn computeMain(
     const skippedPercent = (100 * skipped / source).toFixed(1);
     const frameTime = average === undefined ? '无完成帧' : average.toFixed(1) + ' ms / 帧';
     const pathTime = (count, time) => count ? ` · ${(time / count).toFixed(1)} ms / 帧` : '';
-    const reuse = sampleReusePercent(sample);
-    const reuseLabel = reuse === null ? '' : ` · 复用 ${reuse.toFixed(1)}% 的抽样块`;
+    const affected = sampleDirtyPercent(sample);
+    const maskLabel = affected === null ? '' : ` · 抽样变化范围 ${affected.toFixed(1)}%`;
     bar.title = [
       `${frameTime} · 预算 ${budget.toFixed(1)} ms · 总计 ${source} 帧 · 跳过 ${skipped} 帧 (${skippedPercent}%)`,
       `原视频 ${(source / seconds).toFixed(1)} fps · 输出 ${outputFps.toFixed(1)} fps · 少 ${fpsLoss.toFixed(1)} fps`,
       `完整超分 ${fullFrames} 帧${pathTime(fullFrames, fullTime)}`,
-      `插帧 ${mixedFrames} 帧${pathTime(mixedFrames, mixedTime)}${reuseLabel}`,
+      `掩码路径 ${sparseFrames} 帧${pathTime(sparseFrames, sparseTime)}${maskLabel}`,
     ].join('\n');
     bars.append(bar);
     if (bars.childElementCount > historyLength) bars.firstElementChild.remove();
     bars.setAttribute('aria-label', '最近两秒：' + bar.title);
   }
 
-  function sampleReusePercent({ stableTiles, measuredTiles }) {
-    return measuredTiles ? 100 * stableTiles / measuredTiles : null;
+  function sampleDirtyPercent({ dirtyPixels, measuredPixels }) {
+    return measuredPixels ? 100 * dirtyPixels / measuredPixels : null;
   }
 
   function resetSample(state, now = performance.now()) {
     state.sample = {
       started: now, source: 0, completed: 0, skipped: 0, totalTime: 0,
-      fullFrames: 0, fullTime: 0, mixedFrames: 0, mixedTime: 0, stableTiles: 0, measuredTiles: 0,
+      fullFrames: 0, fullTime: 0, sparseFrames: 0, sparseTime: 0,
+      dirtyPixels: 0, measuredPixels: 0, maskSamples: 0, denseSamples: 0,
     };
   }
 
-  function readTileMask(state, session, frame, now) {
-    const { reuse } = frame;
-    reuse.reading = true;
-    reuse.nextRead = now + 500;
-    void reuse.readback.mapAsync(GPUMapMode.READ).then(() => {
+  function readSparseStats(state, session, frame, now) {
+    const { sparse } = frame;
+    sparse.reading = true;
+    sparse.nextRead = now + 500;
+    void sparse.readback.mapAsync(GPUMapMode.READ).then(() => {
       try {
         if (state.session !== session || session.frame !== frame) return;
-        const mask = new Uint32Array(reuse.readback.getMappedRange());
+        const [dirty, dense] = new Uint32Array(sparse.readback.getMappedRange());
         const sample = state.sample;
-        for (const stable of mask) sample.stableTiles += stable;
-        sample.measuredTiles += mask.length;
+        sample.dirtyPixels += dirty;
+        sample.measuredPixels += frame.width * frame.height;
+        sample.maskSamples += 1;
+        sample.denseSamples += dense;
       } finally {
-        reuse.readback.unmap();
+        sparse.readback.unmap();
       }
     }).catch(() => {
       // Optional statistics can be discarded when the resolution or session changes.
-    }).finally(() => { reuse.reading = false; });
+    }).finally(() => { sparse.reading = false; });
   }
 
-  function logTileReuse(state, sample) {
-    if (!sample.fullFrames && !sample.mixedFrames) return;
+  function logSparseFrames(state, sample) {
+    if (!sample.fullFrames && !sample.sparseFrames) return;
     const { video, preset } = state;
-    const reuse = sampleReusePercent(sample);
+    const dirty = sampleDirtyPercent(sample);
     const meanMs = (time, frames) => frames ? Number((time / frames).toFixed(2)) : null;
-    console.info('[Video Super Resolution] Tile reuse', {
+    console.info('[Video Super Resolution] Sparse inference', {
       preset: preset.title,
       resolution: `${video.videoWidth}×${video.videoHeight}`,
       sourceFps: Number(state.sourceFps.toFixed(1)),
@@ -11498,10 +11561,11 @@ fn computeMain(
       skippedFrames: sample.skipped,
       fullFrames: sample.fullFrames,
       fullMs: meanMs(sample.fullTime, sample.fullFrames),
-      mixedFrames: sample.mixedFrames,
-      mixedMs: meanMs(sample.mixedTime, sample.mixedFrames),
-      measuredTiles: sample.measuredTiles,
-      reusedTilePercent: reuse === null ? null : Number(reuse.toFixed(1)),
+      maskedFrames: sample.sparseFrames,
+      maskedMs: meanMs(sample.sparseTime, sample.sparseFrames),
+      maskSamples: sample.maskSamples,
+      denseSamples: sample.denseSamples,
+      dirtySourcePercent: dirty === null ? null : Number(dirty.toFixed(1)),
     });
   }
 
@@ -11519,7 +11583,7 @@ fn computeMain(
     state.outputFps = state.output ? sample.completed / seconds : undefined;
     if (state.session?.pipelines && sample.source) {
       addSample(state, sample, seconds);
-      if (state.session.reusePipelines) logTileReuse(state, sample);
+      if (state.session.sparsePipelines) logSparseFrames(state, sample);
     }
     resetSample(state, now);
     updateControls(state);
@@ -11549,12 +11613,8 @@ fn computeMain(
     if (state.session !== session || !pipelines || document.hidden || video.readyState < 2 ||
         video.webkitDisplayingFullscreen) return;
     if (session.busy) {
-      if (countForStats) {
-        state.sample.skipped += 1;
-        session.missedDuringFrame = true;
-      } else {
-        session.redraw = true;
-      }
+      if (countForStats) state.sample.skipped += 1;
+      else session.redraw = true;
       return;
     }
 
@@ -11571,35 +11631,36 @@ fn computeMain(
         session.canvas.height = height * 2;
       }
       const frame = session.frame;
-      const mixed = Boolean(mixedFramesEnabled && countForStats && session.reusePipelines && session.overloaded &&
-        frame.anchorTime !== undefined && started - frame.anchorTime < reuseAnchorInterval);
-      if (mixed) frame.reuse ??= allocateFrameReuse(session);
-      const collectMask = mixed && !frame.reuse.reading && started >= frame.reuse.nextRead;
+      const useSparse = sparseFramesEnabled && session.sparsePipelines;
+      if (useSparse) frame.sparse ??= allocateFrameSparse(session);
+      else if (frame.sparse) {
+        destroyFrameSparse(frame);
+        frame.sparse = undefined;
+      }
+      const cache = frame.sparse;
+      const nextIndex = cache?.previousIndex === 0 ? 1 : 0;
+      const input = cache?.inputs[nextIndex];
+      const masked = cache?.previousIndex !== undefined;
+      const collectStats = masked && !cache.reading && started >= cache.nextRead;
       const target = context.getCurrentTexture().createView();
-      const seekGeneration = state.seekGeneration;
-      const encoder = mixed ? encodeReusedFrame(session, video, target, collectMask) : encodeFrame(session, video, target);
+      const encoder = masked
+        ? encodeSparseFrame(session, video, target, input, collectStats)
+        : encodeFrame(session, video, target, input?.source);
       device.queue.submit([encoder.finish()]);
       session.busy = true;
-      session.missedDuringFrame = false;
-      if (collectMask) readTileMask(state, session, frame, started);
+      if (cache) cache.previousIndex = nextIndex;
+      if (collectStats) readSparseStats(state, session, frame, started);
       device.queue.onSubmittedWorkDone().then(() => {
         if (state.session !== session) return;
         session.busy = false;
-        const now = performance.now();
-        const elapsed = now - started;
-        if (!mixed && state.seekGeneration === seekGeneration) {
-          frame.anchorTime = now;
-          if (countForStats) {
-            session.overloaded = session.missedDuringFrame || elapsed > 1000 / state.sourceFps;
-          }
-        }
+        const elapsed = performance.now() - started;
         if (countForStats && !video.paused && !video.seeking && !document.hidden) {
           const sample = state.sample;
           sample.completed += 1;
           sample.totalTime += elapsed;
-          if (mixed) {
-            sample.mixedFrames += 1;
-            sample.mixedTime += elapsed;
+          if (masked) {
+            sample.sparseFrames += 1;
+            sample.sparseTime += elapsed;
           } else {
             sample.fullFrames += 1;
             sample.fullTime += elapsed;
@@ -11649,15 +11710,15 @@ fn computeMain(
       const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
       session.context.configure({ device, format: canvasFormat, alphaMode: 'opaque', colorSpace: 'srgb' });
       session.sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
-      const [pipelines, reusePipelines] = await Promise.all([
+      const [pipelines, sparsePipelines] = await Promise.all([
         createPipelines(device, canvasFormat, preset.shaders),
-        createReusePipelines(device, canvasFormat).catch(error => {
-          if (state.session === session) console.warn('[Video Super Resolution] Tile reuse unavailable', error);
+        createSparsePipelines(device, preset.shaders).catch(error => {
+          if (state.session === session) console.warn('[Video Super Resolution] Sparse inference unavailable', error);
         }),
       ]);
       if (state.session !== session) return;
       session.pipelines = pipelines;
-      session.reusePipelines = reusePipelines;
+      session.sparsePipelines = sparsePipelines;
       device.addEventListener('uncapturederror', event => stopCuNNy(state, session, event.error));
       device.lost.then(info => stopCuNNy(state, session, new Error(info.message || 'WebGPU 设备已断开')));
       syncLayout(state);
@@ -11673,7 +11734,7 @@ fn computeMain(
     state.output = state.outputFps = undefined;
     session.canvas?.remove();
     session.context?.unconfigure();
-    session.frame?.reuse?.resources.forEach(resource => resource.destroy());
+    destroyFrameSparse(session.frame);
     session.textures.forEach(texture => texture.destroy());
     session.device?.destroy();
     if (error) {
@@ -11723,15 +11784,15 @@ fn computeMain(
     savePreference(`preset/${tier}`, preset.id);
   }
 
-  function applyMixedFramesPreference(enabled) {
-    mixedFramesEnabled = enabled;
+  function applySparseFramesPreference(enabled) {
+    sparseFramesEnabled = enabled;
     videos.forEach(updateControls);
   }
 
-  function setMixedFramesPreference(enabled) {
-    preferenceChanges.set(mixedFramesPreference, (preferenceChanges.get(mixedFramesPreference) ?? 0) + 1);
-    applyMixedFramesPreference(enabled);
-    savePreference(mixedFramesPreference, enabled);
+  function setSparseFramesPreference(enabled) {
+    preferenceChanges.set(sparseFramesPreference, (preferenceChanges.get(sparseFramesPreference) ?? 0) + 1);
+    applySparseFramesPreference(enabled);
+    savePreference(sparseFramesPreference, enabled);
   }
 
   function savePreference(key, value) {
@@ -11748,12 +11809,12 @@ fn computeMain(
     try {
       await preferenceWrite;
       const [enabled, ...ids] = await Promise.all([
-        GM.getValue(mixedFramesPreference, true),
+        GM.getValue(sparseFramesPreference, true),
         ...tiers.map(tier => GM.getValue(`preset/${tier}`, 'off')),
       ]);
       if (load !== preferenceLoad) return;
-      if (observedChanges.get(mixedFramesPreference) === preferenceChanges.get(mixedFramesPreference)) {
-        applyMixedFramesPreference(enabled !== false);
+      if (observedChanges.get(sparseFramesPreference) === preferenceChanges.get(sparseFramesPreference)) {
+        applySparseFramesPreference(enabled !== false);
       }
       tiers.forEach((tier, index) => {
         if (observedChanges.get(tier) === preferenceChanges.get(tier)) {
@@ -11870,10 +11931,6 @@ fn computeMain(
       video.addEventListener(name, () => {
         state.lastPresented = undefined;
         resetSample(state);
-        if (name === 'seeking') {
-          state.seekGeneration = (state.seekGeneration ?? 0) + 1;
-          if (state.session?.frame) state.session.frame.anchorTime = undefined;
-        }
         if (name === 'emptied') {
           state.sourceFps = undefined;
           state.performanceColor = undefined;
