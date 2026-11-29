@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.5
+// @version      0.6.6
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10690,6 +10690,7 @@ fn computeMain(
   const comparisonDefaultZoom = 2;
   const comparisonMaxZoom = 32;
   const comparisonWheelInterval = 100;
+  const comparisonIdleCacheBytes = 128 * 1024 ** 2;
   const menuIconPaths = {
     menu: 'M3 4h10 M3 8h10 M3 12h10',
     close: 'M4 4l8 8 M12 4l-8 8',
@@ -10921,6 +10922,9 @@ fn computeMain(
     const grid = element(dialog, 'div', 'comparison-grid');
     const columns = [];
     const models = presets.slice(1);
+    const snapshots = new Map();
+    // Every enhanced snapshot doubles both dimensions and stores four bytes per pixel.
+    const idleSnapshotLimit = Math.floor(comparisonIdleCacheBytes / (original.width * original.height * 16));
     let zoom = comparisonDefaultZoom;
     let centerX = 0.5;
     let centerY = 0.5;
@@ -11004,24 +11008,57 @@ fn computeMain(
       view.addEventListener('lostpointercapture', () => { drag = undefined; });
     }
 
+    function findSnapshot(preset) {
+      const image = snapshots.get(preset);
+      if (image) {
+        snapshots.delete(preset);
+        snapshots.set(preset, image);
+      }
+      return image;
+    }
+
+    function trimSnapshots() {
+      const active = new Set(columns.map(column => column.preset));
+      const idle = [...snapshots.keys()].filter(preset => !active.has(preset));
+      for (const preset of idle.slice(0, Math.max(0, idle.length - idleSnapshotLimit))) {
+        snapshots.delete(preset);
+      }
+    }
+
+    function showSnapshot(column, image) {
+      column.image = image;
+      column.status.hidden = true;
+      redraw();
+    }
+
     function selectModel(column, preset) {
       column.preset = preset;
       column.image = undefined;
       const request = ++column.request;
       const isCurrent = () => !closed && request === column.request;
+      const cached = findSnapshot(preset);
+      trimSnapshots();
+      if (cached) {
+        showSnapshot(column, cached);
+        return;
+      }
       column.status.textContent = '正在生成对比画面…';
       column.status.hidden = false;
       redraw();
       pending = pending.then(async () => {
         if (!isCurrent()) return;
         try {
-          const device = await getDevice();
-          if (!isCurrent()) return;
-          const image = await enhanceSnapshot(device, original, preset);
-          if (!isCurrent()) return;
-          column.image = image;
-          column.status.hidden = true;
-          redraw();
+          // Another column can finish this preset while this request is queued.
+          let image = findSnapshot(preset);
+          if (!image) {
+            const device = await getDevice();
+            if (!isCurrent()) return;
+            image = await enhanceSnapshot(device, original, preset);
+            if (closed) return;
+            snapshots.set(preset, image);
+            trimSnapshots();
+          }
+          if (isCurrent()) showSnapshot(column, image);
         } catch (error) {
           if (isCurrent()) column.status.textContent = error.message;
         }
@@ -11059,6 +11096,7 @@ fn computeMain(
         column.remove.addEventListener('click', () => {
           column.request++;
           columns.splice(columns.indexOf(column), 1);
+          trimSnapshots();
           pane.remove();
           updateColumnButtons();
           redraw();
@@ -11077,6 +11115,7 @@ fn computeMain(
       if (closed) return;
       closed = true;
       resize.disconnect();
+      snapshots.clear();
       controls.closeComparison = undefined;
       if (dialog.open) dialog.close();
       dialog.remove();
