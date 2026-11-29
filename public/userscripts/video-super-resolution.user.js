@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.5
+// @version      0.10.6
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3280,6 +3280,7 @@
   function attachControls(state) {
     const host = document.createElement('div');
     host.dataset.cunnyControls = '';
+    host.addEventListener('click', event => event.stopPropagation());
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.adoptedStyleSheets = [controlsStyles];
     const menu = element(shadow, 'button', 'menu-button');
