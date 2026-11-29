@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.9
+// @version      0.10.10
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3495,8 +3495,7 @@
   function syncLayout(state, style = getComputedStyle(state.video)) {
     const { video, controls, session, rect } = state;
     const visibleTop = Math.max(0, rect.top);
-    const cornerBottom = Math.min(rect.bottom, visibleTop + rect.height / 3);
-    const top = Math.max(visibleTop, Math.min(visibleTop + menuTopOffset, cornerBottom - menuSize));
+    const top = Math.max(0, Math.min(visibleTop + menuTopOffset, rect.bottom - menuSize));
     const right = Math.max(menuRightInset, innerWidth - rect.right + menuRightInset);
     if (controls.top !== top) {
       controls.host.style.top = `${top}px`;
@@ -3931,8 +3930,11 @@
     const { left, right, top, bottom, width, height } = state.rect;
     const visibleRight = Math.min(right, innerWidth);
     const visibleTop = Math.max(top, 0);
+    const menuTop = state.controls.top;
+    const cornerTop = Math.min(visibleTop, menuTop);
+    const cornerBottom = Math.max(Math.min(bottom, visibleTop + height / 2), menuTop + menuSize);
     return event.clientX >= Math.max(left, visibleRight - width / 3) && event.clientX <= visibleRight &&
-      event.clientY >= visibleTop && event.clientY <= Math.min(bottom, visibleTop + height / 3);
+      event.clientY >= cornerTop && event.clientY <= cornerBottom;
   }
 
   function handlePointer(event) {
