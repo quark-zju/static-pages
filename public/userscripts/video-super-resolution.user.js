@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.2
+// @version      0.8.3
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -485,13 +485,6 @@ fn sample_conv2_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i)
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
 
 
-fn sample_original_luma(coord: vec2i) -> f32 {
-  let outputSize = textureDimensions(out_tex);
-  let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(outputSize);
-  return luma709(textureSampleLevel(tex_LUMA, linearSampler, uv, 0.0).rgb);
-}
-
-
 @compute
 @workgroup_size(WG_X, WG_Y)
 fn computeMain(
@@ -503,8 +496,6 @@ fn computeMain(
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
-
-  let outBase = vec2i(pixel.xy) * vec2i(2, 2);
 
   var s0_0_0: vec4h;
   var s0_0_1: vec4h;
@@ -564,10 +555,7 @@ fn computeMain(
   r0 += mat4x4<f16>(-2.195e-03, -8.528e-03, -1.858e-03, 1.690e-02, -1.236e-03, 7.156e-03, -1.615e-03, 8.697e-03, -3.281e-03, -5.182e-03, 5.321e-03, 5.580e-03, 6.155e-03, -1.604e-02, -3.105e-03, -5.211e-02) * s1_2_2;
   r0 += vec4h(-7.733e-10, -6.961e-10, -2.278e-10, -5.781e-09);
   r0 = r0;
-  textureStore(out_tex, outBase + vec2i(0, 0), vec4f(f32(r0.x) + sample_original_luma(outBase + vec2i(0, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 0), vec4f(f32(r0.y) + sample_original_luma(outBase + vec2i(1, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(0, 1), vec4f(f32(r0.z) + sample_original_luma(outBase + vec2i(0, 1)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 1), vec4f(f32(r0.w) + sample_original_luma(outBase + vec2i(1, 1)), 0.0, 0.0, 1.0));
+  textureStore(out_tex, vec2i(pixel.xy), vec4f(r0));
 }
 `,
   ];
@@ -910,13 +898,6 @@ fn sample_conv2_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i)
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
 
 
-fn sample_original_luma(coord: vec2i) -> f32 {
-  let outputSize = textureDimensions(out_tex);
-  let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(outputSize);
-  return luma709(textureSampleLevel(tex_LUMA, linearSampler, uv, 0.0).rgb);
-}
-
-
 @compute
 @workgroup_size(WG_X, WG_Y)
 fn computeMain(
@@ -928,8 +909,6 @@ fn computeMain(
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
-
-  let outBase = vec2i(pixel.xy) * vec2i(2, 2);
 
   var s0_0_0: vec4h;
   var s0_0_1: vec4h;
@@ -961,10 +940,7 @@ fn computeMain(
   r0 += mat4x4<f16>(-9.190e-03, 1.922e-02, -6.755e-02, -1.704e-01, 5.656e-03, 9.584e-03, 1.098e-02, -2.932e-02, -1.432e-02, -3.629e-02, 1.106e-01, 1.470e-01, -4.086e-03, -2.335e-02, 1.047e-01, 1.373e-01) * s0_2_1;
   r0 += mat4x4<f16>(7.299e-03, 6.259e-03, -6.744e-03, 6.162e-03, 2.891e-03, -2.629e-03, 4.639e-02, 3.400e-02, 8.160e-03, 6.618e-02, 1.782e-01, 2.162e-01, -1.123e-02, -1.263e-02, -3.014e-02, 3.908e-02) * s0_2_2;
   r0 += vec4h(-2.727e-11, -1.608e-10, -1.877e-11, -2.711e-10);
-  textureStore(out_tex, outBase + vec2i(0, 0), vec4f(f32(r0.x) + sample_original_luma(outBase + vec2i(0, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 0), vec4f(f32(r0.y) + sample_original_luma(outBase + vec2i(1, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(0, 1), vec4f(f32(r0.z) + sample_original_luma(outBase + vec2i(0, 1)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 1), vec4f(f32(r0.w) + sample_original_luma(outBase + vec2i(1, 1)), 0.0, 0.0, 1.0));
+  textureStore(out_tex, vec2i(pixel.xy), vec4f(r0));
 }
 `,
   ];
@@ -1833,13 +1809,6 @@ fn sample_conv4_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i)
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
 
 
-fn sample_original_luma(coord: vec2i) -> f32 {
-  let outputSize = textureDimensions(out_tex);
-  let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(outputSize);
-  return luma709(textureSampleLevel(tex_LUMA, linearSampler, uv, 0.0).rgb);
-}
-
-
 @compute
 @workgroup_size(WG_X, WG_Y)
 fn computeMain(
@@ -1851,8 +1820,6 @@ fn computeMain(
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
-
-  let outBase = vec2i(pixel.xy) * vec2i(2, 2);
 
   var s0_0_0: vec4h;
   var s0_0_1: vec4h;
@@ -1930,10 +1897,7 @@ fn computeMain(
   r0 += mat4x4<f16>(2.706e-02, 6.566e-02, 1.387e-01, -3.276e-02, -5.716e-03, 1.415e-02, 1.209e-02, 1.568e-02, -2.524e-03, -5.214e-03, -1.433e-03, 1.958e-02, 2.355e-03, -1.244e-02, 1.034e-02, -3.471e-02) * s0_2_2;
   r0 += vec4h(-2.068e-10, -4.688e-10, -2.061e-10, -2.685e-10);
   r0 = r0;
-  textureStore(out_tex, outBase + vec2i(0, 0), vec4f(f32(r0.x) + sample_original_luma(outBase + vec2i(0, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 0), vec4f(f32(r0.y) + sample_original_luma(outBase + vec2i(1, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(0, 1), vec4f(f32(r0.z) + sample_original_luma(outBase + vec2i(0, 1)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 1), vec4f(f32(r0.w) + sample_original_luma(outBase + vec2i(1, 1)), 0.0, 0.0, 1.0));
+  textureStore(out_tex, vec2i(pixel.xy), vec4f(r0));
 }
 `,
   ];
@@ -3983,13 +3947,6 @@ fn sample_conv4_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i)
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
 
 
-fn sample_original_luma(coord: vec2i) -> f32 {
-  let outputSize = textureDimensions(out_tex);
-  let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(outputSize);
-  return luma709(textureSampleLevel(tex_LUMA, linearSampler, uv, 0.0).rgb);
-}
-
-
 @compute
 @workgroup_size(WG_X, WG_Y)
 fn computeMain(
@@ -4001,8 +3958,6 @@ fn computeMain(
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
-
-  let outBase = vec2i(pixel.xy) * vec2i(2, 2);
 
   var s0_0_0: vec4h;
   var s0_0_1: vec4h;
@@ -4134,10 +4089,7 @@ fn computeMain(
   r0 += mat4x4<f16>(-1.730e-03, -1.952e-03, 4.735e-03, 7.586e-03, -2.431e-06, -5.488e-07, 1.593e-08, 8.575e-03, 6.725e-04, 1.117e-03, 1.041e-03, -9.866e-03, 2.333e-04, -9.887e-05, 1.189e-03, 2.995e-03) * s1_2_2;
   r0 += vec4h(-9.797e-11, -3.165e-09, 1.649e-11, -3.260e-12);
   r0 = r0;
-  textureStore(out_tex, outBase + vec2i(0, 0), vec4f(f32(r0.x) + sample_original_luma(outBase + vec2i(0, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 0), vec4f(f32(r0.y) + sample_original_luma(outBase + vec2i(1, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(0, 1), vec4f(f32(r0.z) + sample_original_luma(outBase + vec2i(0, 1)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 1), vec4f(f32(r0.w) + sample_original_luma(outBase + vec2i(1, 1)), 0.0, 0.0, 1.0));
+  textureStore(out_tex, vec2i(pixel.xy), vec4f(r0));
 }
 `,
   ];
@@ -10332,13 +10284,6 @@ fn sample_conv8_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i)
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
 
 
-fn sample_original_luma(coord: vec2i) -> f32 {
-  let outputSize = textureDimensions(out_tex);
-  let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(outputSize);
-  return luma709(textureSampleLevel(tex_LUMA, linearSampler, uv, 0.0).rgb);
-}
-
-
 @compute
 @workgroup_size(WG_X, WG_Y)
 fn computeMain(
@@ -10350,8 +10295,6 @@ fn computeMain(
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
-
-  let outBase = vec2i(pixel.xy) * vec2i(2, 2);
 
   var s0_0_0: vec4h;
   var s0_0_1: vec4h;
@@ -10519,10 +10462,7 @@ fn computeMain(
   r0 += mat4x4<f16>(-1.022e-04, -1.645e-03, 7.925e-03, 2.538e-02, -1.025e-03, 2.630e-04, -1.362e-04, 8.545e-03, 3.528e-04, 1.905e-03, 7.894e-05, 1.130e-02, 2.883e-04, 3.542e-03, 1.804e-03, 9.618e-03) * s1_2_2;
   r0 += vec4h(-1.243e-11, -5.173e-12, -9.415e-14, 1.129e-13);
   r0 = r0;
-  textureStore(out_tex, outBase + vec2i(0, 0), vec4f(f32(r0.x) + sample_original_luma(outBase + vec2i(0, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 0), vec4f(f32(r0.y) + sample_original_luma(outBase + vec2i(1, 0)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(0, 1), vec4f(f32(r0.z) + sample_original_luma(outBase + vec2i(0, 1)), 0.0, 0.0, 1.0));
-  textureStore(out_tex, outBase + vec2i(1, 1), vec4f(f32(r0.w) + sample_original_luma(outBase + vec2i(1, 1)), 0.0, 0.0, 1.0));
+  textureStore(out_tex, vec2i(pixel.xy), vec4f(r0));
 }
 `,
   ];
@@ -10532,7 +10472,7 @@ fn computeMain(
   const presentation = `
     @group(0) @binding(0) var linearSampler: sampler;
     @group(0) @binding(1) var source: texture_2d<f32>;
-    @group(0) @binding(2) var enhancedLuma: texture_2d<f32>;
+    @group(0) @binding(2) var residuals: texture_2d<f32>;
 
     @vertex
     fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -10542,12 +10482,13 @@ fn computeMain(
 
     @fragment
     fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
-      let uv = position.xy / vec2f(textureDimensions(enhancedLuma));
+      let uv = position.xy / (2.0 * vec2f(textureDimensions(source)));
       let rgb = textureSampleLevel(source, linearSampler, uv, 0.0).rgb;
-      let y = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
-      let improved = textureLoad(enhancedLuma, vec2i(position.xy), 0).r;
-      // Keep the source chroma and replace only the BT.709 luma.
-      return vec4f(clamp(rgb + vec3f(improved - y), vec3f(0), vec3f(1)), 1);
+      let pixel = vec2u(position.xy);
+      let packed = textureLoad(residuals, pixel / 2u, 0);
+      // RGBA holds the residuals for a 2×2 block in row-major order.
+      let delta = packed[(pixel.x & 1u) + 2u * (pixel.y & 1u)];
+      return vec4f(clamp(rgb + vec3f(delta), vec3f(0), vec3f(1)), 1);
     }
   `;
 
@@ -10588,7 +10529,8 @@ fn computeMain(
   function allocateFrame(session, width, height) {
     const { device, sampler, pipelines, scales } = session;
     const limit = device.limits.maxTextureDimension2D;
-    if (scales.some(([x, y]) => width * x > limit || height * y > limit)) {
+    if (width * 2 > limit || height * 2 > limit ||
+        scales.some(([x, y]) => width * x > limit || height * y > limit)) {
       throw new Error('此分辨率的 2× 超出设备纹理尺寸上限');
     }
 
@@ -10661,24 +10603,24 @@ fn computeMain(
     { id: 'off', title: 'Off', description: '原画播放' },
     {
       id: 'cunny-veryfast-soft-f16', title: '1', description: 'CuNNy VeryFast SOFT · 2× · f16', start: startCuNNy,
-      shaders: veryfastSoftShaders, scales: [[2, 1], [2, 1], [1, 1], [2, 2]],
+      shaders: veryfastSoftShaders, scales: [[2, 1], [2, 1], [1, 1], [1, 1]],
     },
     {
       id: 'cunny-fast-f16', title: '2', description: 'CuNNy Fast DS · 2× · f16', start: startCuNNy,
-      shaders: fastShaders, scales: [[3, 1], [3, 1], [2, 1], [2, 2]],
+      shaders: fastShaders, scales: [[3, 1], [3, 1], [2, 1], [1, 1]],
     },
     {
       id: 'cunny-4x12-ds-f16', title: '3', description: 'CuNNy 4x12 DS · 2× · f16', start: startCuNNy,
-      shaders: qualityShaders, scales: [[3, 1], [3, 1], [3, 1], [3, 1], [3, 1], [2, 2]],
+      shaders: qualityShaders, scales: [[3, 1], [3, 1], [3, 1], [3, 1], [3, 1], [1, 1]],
     },
     {
       id: 'cunny-4x24-ds-f16', title: '4', description: 'CuNNy 4x24 DS · 2× · f16', start: startCuNNy,
-      shaders: ds4x24Shaders, scales: [[3, 2], [3, 2], [3, 2], [3, 2], [3, 2], [2, 2]],
+      shaders: ds4x24Shaders, scales: [[3, 2], [3, 2], [3, 2], [3, 2], [3, 2], [1, 1]],
     },
     {
       id: 'cunny-8x32-ds-f16', title: '5', description: 'CuNNy 8x32 DS · 2× · f16', start: startCuNNy,
       shaders: ds8x32Shaders,
-      scales: [[4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [2, 2]],
+      scales: [[4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [4, 2], [1, 1]],
     },
   ];
   const sampleInterval = 2000;
