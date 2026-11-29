@@ -10862,11 +10862,13 @@ fn computeMain(
         display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
       }
       .comparison-column {
-        min-width: 0; min-height: 0; display: grid; grid-template-rows: 30px minmax(0, 1fr);
+        min-width: 0; min-height: 0; display: grid; grid-template-rows: 58px minmax(0, 1fr);
         border: 1px solid #38465c; background: #090e18;
       }
       .column-header { min-width: 0; padding: 0 3px; background: #182131; }
-      .column-header select { min-width: 0; width: 100%; padding-inline: 2px; }
+      .comparison-presets { flex: 1; min-width: 0; display: grid; gap: 2px; }
+      .comparison-presets label { display: flex; align-items: center; gap: 4px; }
+      .comparison-presets select { flex: 1; min-width: 0; padding: 2px; }
       .column-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .comparison-view { position: relative; overflow: hidden; touch-action: none; cursor: grab; }
       .comparison-view:active { cursor: grabbing; }
@@ -10896,12 +10898,12 @@ fn computeMain(
     return frame;
   }
 
-  async function enhanceSnapshot(device, input, preset) {
+  async function enhanceSnapshot(device, input, preset, secondPreset) {
     const outputFormat = 'rgba8unorm';
     const session = {
       device, textures: [],
       sampler: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
-      pipelines: await createPipelines(device, outputFormat, preset),
+      pipelines: await createPipelines(device, outputFormat, preset, secondPreset),
     };
     const factor = 2 ** session.pipelines.length;
     const width = input.width * factor;
@@ -10992,8 +10994,6 @@ fn computeMain(
     const columns = [];
     const models = presets.slice(1);
     const snapshots = new Map();
-    // Every enhanced snapshot doubles both dimensions and stores four bytes per pixel.
-    const idleSnapshotLimit = Math.floor(comparisonIdleCacheBytes / (original.width * original.height * 16));
     let zoom = comparisonDefaultZoom;
     let centerX = 0.5;
     let centerY = 0.5;
@@ -11077,20 +11077,23 @@ fn computeMain(
       view.addEventListener('lostpointercapture', () => { drag = undefined; });
     }
 
-    function findSnapshot(preset) {
-      const image = snapshots.get(preset);
+    function findSnapshot(key) {
+      const image = snapshots.get(key);
       if (image) {
-        snapshots.delete(preset);
-        snapshots.set(preset, image);
+        snapshots.delete(key);
+        snapshots.set(key, image);
       }
       return image;
     }
 
     function trimSnapshots() {
-      const active = new Set(columns.map(column => column.preset));
-      const idle = [...snapshots.keys()].filter(preset => !active.has(preset));
-      for (const preset of idle.slice(0, Math.max(0, idle.length - idleSnapshotLimit))) {
-        snapshots.delete(preset);
+      const active = new Set(columns.map(column => column.key));
+      let bytes = 0;
+      for (const [key, image] of [...snapshots].reverse()) {
+        if (active.has(key)) continue;
+        const size = image.width * image.height * 4;
+        if (bytes + size > comparisonIdleCacheBytes) snapshots.delete(key);
+        else bytes += size;
       }
     }
 
@@ -11100,12 +11103,16 @@ fn computeMain(
       redraw();
     }
 
-    function selectModel(column, preset) {
+    function selectModels(column, preset, secondPreset) {
+      const key = `${preset.id}/${secondPreset?.id ?? 'off'}`;
+      if (column.key === key) return;
+      column.key = key;
       column.preset = preset;
+      column.secondPreset = secondPreset;
       column.image = undefined;
       const request = ++column.request;
       const isCurrent = () => !closed && request === column.request;
-      const cached = findSnapshot(preset);
+      const cached = findSnapshot(key);
       trimSnapshots();
       if (cached) {
         showSnapshot(column, cached);
@@ -11118,13 +11125,13 @@ fn computeMain(
         if (!isCurrent()) return;
         try {
           // Another column can finish this preset while this request is queued.
-          let image = findSnapshot(preset);
+          let image = findSnapshot(key);
           if (!image) {
             const device = await getDevice();
             if (!isCurrent()) return;
-            image = await enhanceSnapshot(device, original, preset);
+            image = await enhanceSnapshot(device, original, preset, secondPreset);
             if (closed) return;
-            snapshots.set(preset, image);
+            snapshots.set(key, image);
             trimSnapshots();
           }
           if (isCurrent()) showSnapshot(column, image);
@@ -11141,7 +11148,21 @@ fn computeMain(
       }
     }
 
-    function addColumn(preset) {
+    function addPresetSelect(parent, scale, choices, selected) {
+      const label = element(parent, 'label');
+      element(label, 'span', '', scale);
+      const select = element(label, 'select');
+      select.setAttribute('aria-label', `${scale} 档位`);
+      for (const model of choices) {
+        const option = element(select, 'option', '', model.title);
+        option.title = model.start ? model.description.split(' · ')[0] : '仅使用 2× 超分';
+        option.value = model.id;
+      }
+      select.value = selected.id;
+      return select;
+    }
+
+    function addColumn(preset, secondPreset) {
       const pane = element(grid, 'section', 'comparison-column');
       const heading = element(pane, 'header', 'column-header');
       const view = element(pane, 'div', 'comparison-view');
@@ -11153,14 +11174,21 @@ fn computeMain(
       columns.push(column);
       bindView(view);
       if (preset) {
-        const select = element(heading, 'select');
-        select.setAttribute('aria-label', '对比预设');
-        for (const model of models) {
-          const option = element(select, 'option', '', model.title + ' · ' + model.description);
-          option.value = model.id;
-        }
-        select.value = preset.id;
-        select.addEventListener('change', () => selectModel(column, models.find(model => model.id === select.value)));
+        const selectors = element(heading, 'div', 'comparison-presets');
+        const first = addPresetSelect(selectors, '2x', models, preset);
+        const second = addPresetSelect(selectors, '4x', presets, secondPreset ?? presets[0]);
+        const update = () => {
+          const firstModel = models[first.selectedIndex];
+          const firstLevel = presets.indexOf(firstModel);
+          const secondModel = limitSecondPreset(firstModel, presets[second.selectedIndex]);
+          second.value = (secondModel ?? presets[0]).id;
+          for (const [index, option] of Array.from(second.options).entries()) {
+            option.disabled = index > firstLevel;
+          }
+          selectModels(column, firstModel, secondModel);
+        };
+        first.addEventListener('change', update);
+        second.addEventListener('change', update);
         column.remove = comparisonButton(heading, '×', '移除此对比栏');
         column.remove.addEventListener('click', () => {
           column.request++;
@@ -11171,7 +11199,7 @@ fn computeMain(
           redraw();
           add.focus();
         });
-        selectModel(column, preset);
+        update();
       } else {
         element(heading, 'strong', '', '原始画面');
         column.image = original;
@@ -11194,7 +11222,7 @@ fn computeMain(
     dialog.addEventListener('close', dispose, { once: true });
     close.addEventListener('click', dispose);
     add.addEventListener('click', () => {
-      addColumn(models.find(model => !columns.some(column => column.preset === model)));
+      addColumn(models.find(model => !columns.some(column => column.preset === model && !column.secondPreset)));
     });
     zoomOut.addEventListener('click', () => changeZoom(0.5));
     zoomIn.addEventListener('click', () => changeZoom(2));
@@ -11205,7 +11233,7 @@ fn computeMain(
       redraw();
     });
     addColumn();
-    addColumn(state.preset.start ? state.preset : models[0]);
+    addColumn(state.preset.start ? state.preset : models[0], state.secondPreset);
     dialog.showModal();
     try {
       video.pause();
