@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.8
+// @version      0.10.9
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3494,7 +3494,9 @@
 
   function syncLayout(state, style = getComputedStyle(state.video)) {
     const { video, controls, session, rect } = state;
-    const top = Math.max(0, Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - menuSize));
+    const visibleTop = Math.max(0, rect.top);
+    const cornerBottom = Math.min(rect.bottom, visibleTop + rect.height / 3);
+    const top = Math.max(visibleTop, Math.min(visibleTop + menuTopOffset, cornerBottom - menuSize));
     const right = Math.max(menuRightInset, innerWidth - rect.right + menuRightInset);
     if (controls.top !== top) {
       controls.host.style.top = `${top}px`;
@@ -3926,13 +3928,11 @@
   }
 
   function overMenuCorner(state, event) {
-    const { top: buttonTop, right: buttonInset } = state.controls;
-    const buttonRight = innerWidth - buttonInset;
-    if (event.clientX >= buttonRight - menuSize && event.clientX <= buttonRight &&
-        event.clientY >= buttonTop && event.clientY <= buttonTop + menuSize) return true;
-    const right = Math.min(state.rect.right, innerWidth);
-    const top = Math.max(state.rect.top, 0);
-    return overVideo(state, event) && event.clientX >= right - 76 && event.clientY <= top + menuTopOffset + 40;
+    const { left, right, top, bottom, width, height } = state.rect;
+    const visibleRight = Math.min(right, innerWidth);
+    const visibleTop = Math.max(top, 0);
+    return event.clientX >= Math.max(left, visibleRight - width / 3) && event.clientX <= visibleRight &&
+      event.clientY >= visibleTop && event.clientY <= Math.min(bottom, visibleTop + height / 3);
   }
 
   function handlePointer(event) {
