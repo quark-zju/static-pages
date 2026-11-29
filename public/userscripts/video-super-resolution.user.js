@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.3
+// @version      0.8.4
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2061,11 +2061,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_in_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_in)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_in, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 600>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -2080,10 +2076,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 600u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(3, 2) + vec2i(vec2u(lane % 3u, lane / 3u));
+    tile[i] = vec4h(textureLoad(tex_in, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(3, 2);
 
   var s0_0_0: vec4h;
@@ -2116,24 +2124,24 @@ fn computeMain(
   r3 = vec4h(0.0);
   r4 = vec4h(0.0);
   r5 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-4.572e-02, 1.936e-01, 3.169e-01, -1.000e+00, 4.166e-01, -1.140e-01, 1.016e-01, 4.468e-01, -2.449e-01, 3.564e-02, 5.248e-02, -4.186e-01, -2.279e-02, 2.095e-01, 1.360e-01, -9.138e-02) * s0_0_0;
   r1 += mat4x4<f16>(-9.813e-01, 3.699e-01, -2.467e-01, -1.000e+00, -7.054e-01, -9.241e-02, -1.000e+00, -5.515e-02, -6.748e-01, -1.508e-01, -1.000e+00, 1.565e-01, 6.432e-02, -8.872e-02, -2.617e-01, -1.206e-01) * s0_0_0;
   r2 += mat4x4<f16>(2.512e-01, -4.079e-01, -1.932e-01, 5.221e-01, 2.141e-02, -2.627e-01, -6.414e-02, -2.976e-02, -5.871e-02, 7.433e-01, 5.628e-02, -2.306e-01, 1.314e-01, -2.157e-01, -1.765e-01, 1.878e-02) * s0_0_0;
@@ -2242,24 +2250,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-3.816e-02, 4.147e-02, -4.825e-02, -1.424e-02, 6.450e-02, -2.997e-01, -4.815e-02, -1.483e-01, -5.041e-02, -2.114e-02, 1.273e-03, 2.691e-03, 5.135e-02, -1.036e-01, 2.413e-03, -7.156e-02) * s1_2_2;
   r4 += mat4x4<f16>(-4.019e-02, 1.189e-01, -9.211e-02, -3.231e-01, 3.353e-01, 9.761e-02, -2.749e-01, -3.892e-01, 2.910e-03, 1.596e-02, 2.538e-01, 5.294e-01, 2.216e-01, 2.680e-01, -1.401e-01, -3.462e-01) * s1_2_2;
   r5 += mat4x4<f16>(-1.032e-01, 2.823e-01, -1.875e-01, -7.364e-02, -2.870e-01, 5.413e-02, 4.695e-01, 2.906e-02, -2.376e-01, 4.947e-02, -9.275e-02, 1.487e-01, -7.966e-02, 2.657e-01, -1.533e-01, -1.965e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(-1.757e-01, -1.101e-01, 4.489e-01, -1.382e-01, 2.705e-01, -1.422e-01, 3.623e-01, -3.247e-02, -1.693e-02, -1.696e-01, 5.909e-02, -5.262e-01, -1.866e-01, 1.875e-01, -3.594e-01, 8.248e-02) * s0_0_0;
   r1 += mat4x4<f16>(-2.761e-02, -2.959e-01, -1.571e-01, 1.161e-01, -1.418e-01, 1.238e-02, -2.250e-01, 2.346e-02, -2.123e-02, -2.214e-01, -3.274e-01, 1.664e-01, 1.290e-01, 1.599e-02, 2.414e-01, -7.146e-02) * s0_0_0;
   r2 += mat4x4<f16>(-5.526e-02, -2.375e-01, -1.255e-01, -4.455e-02, 1.408e-02, 4.091e-01, 8.211e-02, 1.078e-01, -8.792e-02, -8.689e-02, -8.821e-02, 3.265e-02, 9.352e-03, -2.752e-01, -6.299e-02, -8.217e-02) * s0_0_0;
@@ -2368,24 +2376,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-1.171e-01, 3.813e-01, -9.618e-02, 7.050e-02, -1.656e-01, 1.553e-01, -1.122e-02, 3.545e-02, -2.778e-02, -1.313e-01, 9.628e-04, -8.452e-02, 1.643e-01, -2.330e-01, 3.406e-02, -5.797e-02) * s1_2_2;
   r4 += mat4x4<f16>(-3.403e-01, -2.972e-02, 5.710e-02, -1.948e-01, -2.846e-01, 2.129e-01, -2.780e-01, -5.697e-01, 1.734e-02, 1.272e-01, 1.823e-01, -5.594e-02, 4.103e-01, -1.828e-01, 2.989e-01, 2.771e-01) * s1_2_2;
   r5 += mat4x4<f16>(5.257e-01, 4.919e-02, 2.790e-01, -3.431e-02, -3.425e-01, -7.352e-02, -5.254e-01, -2.830e-01, -3.071e-02, -1.833e-02, 1.552e-01, 4.316e-02, 3.016e-01, 1.006e-01, 4.391e-01, 1.961e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-4.879e-02, 3.785e-01, 3.369e-01, -6.734e-01, 2.355e-01, -5.370e-02, 3.978e-01, 2.293e-01, -1.754e-01, -1.002e-01, -1.963e-01, -5.559e-02, -9.813e-02, -7.628e-02, -3.487e-01, -1.292e-01) * s0_0_0;
   r1 += mat4x4<f16>(5.437e-01, 3.134e-01, -4.988e-01, 8.873e-02, -4.067e-01, -1.577e-01, 1.028e-01, -2.001e-01, 3.857e-01, 2.278e-01, 4.343e-01, -1.525e-01, 2.851e-01, 7.767e-02, 2.782e-01, 1.863e-01) * s0_0_0;
   r2 += mat4x4<f16>(6.996e-02, 3.595e-01, -8.691e-02, 2.798e-01, 2.241e-01, -4.970e-01, -3.702e-01, 7.609e-02, -1.174e-01, 1.412e-01, 2.907e-01, 1.179e-01, -1.141e-01, 3.096e-01, 1.417e-01, -6.882e-02) * s0_0_0;
@@ -2530,11 +2538,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv1_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv1)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv1, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 600>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -2549,10 +2553,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 600u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(3, 2) + vec2i(vec2u(lane % 3u, lane / 3u));
+    tile[i] = vec4h(textureLoad(tex_conv1, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(3, 2);
 
   var s0_0_0: vec4h;
@@ -2585,24 +2601,24 @@ fn computeMain(
   r3 = vec4h(0.0);
   r4 = vec4h(0.0);
   r5 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-2.766e-01, -1.948e-02, -2.509e-01, 2.424e-02, 2.199e-01, 1.250e-01, 2.388e-01, 2.928e-01, 3.182e-01, -6.354e-03, 1.825e-01, 8.629e-02, 8.856e-03, 5.147e-02, -1.284e-04, 1.701e-01) * s0_0_0;
   r1 += mat4x4<f16>(1.214e-01, -9.142e-04, -3.023e-01, 2.578e-02, -5.669e-02, -7.218e-02, -1.674e-01, 6.466e-02, -6.727e-02, -6.644e-02, -1.554e-01, 2.415e-02, 2.562e-02, 3.860e-02, 1.479e-01, -1.103e-02) * s0_0_0;
   r2 += mat4x4<f16>(-3.468e-02, 8.326e-02, 9.200e-02, -2.153e-01, 2.967e-01, 7.342e-03, 1.834e-02, 1.304e-02, 2.477e-01, 7.140e-03, -7.227e-02, 2.368e-01, 3.936e-01, -7.145e-04, 7.847e-02, -2.974e-02) * s0_0_0;
@@ -2711,24 +2727,24 @@ fn computeMain(
   r3 += mat4x4<f16>(1.126e-02, -4.350e-02, -5.736e-02, -5.151e-02, 2.262e-02, 1.208e-02, -1.444e-02, 6.683e-03, 5.894e-02, -3.706e-02, -1.368e-01, -2.063e-02, -6.040e-02, 4.633e-02, 3.346e-02, -2.459e-01) * s1_2_2;
   r4 += mat4x4<f16>(-2.644e-02, -2.949e-02, 2.438e-02, 1.737e-01, 4.557e-02, -1.284e-01, 8.966e-02, -3.184e-02, 1.838e-02, -1.426e-02, -1.813e-01, -1.366e-01, -2.573e-02, -2.773e-01, 1.180e-01, 1.260e-02) * s1_2_2;
   r5 += mat4x4<f16>(-2.708e-03, 1.036e-01, 3.199e-02, 8.528e-02, -1.591e-01, 1.967e-01, 1.890e-01, -1.538e-01, 4.393e-02, 1.576e-02, 7.666e-03, -1.823e-01, -1.555e-01, -3.734e-01, 3.184e-02, -1.455e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(-1.652e-01, 6.320e-02, 1.458e-02, 2.743e-02, 1.540e-01, -3.107e-02, -2.057e-01, -3.386e-01, -8.850e-02, -4.110e-02, 1.732e-01, 1.327e-02, 4.572e-01, -1.575e-01, -3.503e-01, -7.626e-01) * s0_0_0;
   r1 += mat4x4<f16>(-7.324e-02, -2.274e-02, -1.968e-01, 4.559e-02, -9.313e-02, 8.914e-03, -6.975e-02, 1.304e-02, 8.042e-02, -8.913e-02, -1.162e-01, -8.619e-02, -1.803e-01, -4.167e-03, 1.453e-01, -2.875e-02) * s0_0_0;
   r2 += mat4x4<f16>(1.828e-02, -1.001e-01, -6.668e-03, 2.646e-02, -1.480e-01, 2.483e-02, 9.475e-02, -2.627e-01, 5.597e-02, -8.891e-02, -5.461e-02, -2.006e-01, 4.180e-01, -9.791e-02, 6.923e-02, 4.467e-01) * s0_0_0;
@@ -2837,24 +2853,24 @@ fn computeMain(
   r3 += mat4x4<f16>(1.058e-01, -5.320e-02, -7.709e-03, 2.172e-01, -8.844e-02, 1.472e-01, -2.764e-01, -9.137e-02, -1.033e-01, -1.352e-03, 1.054e-01, -1.084e-01, 6.905e-02, 3.555e-02, -2.060e-01, 1.430e-01) * s1_2_2;
   r4 += mat4x4<f16>(-6.680e-02, -1.901e-03, -2.361e-02, 1.519e-01, 1.040e-01, -4.469e-02, -1.871e-01, -2.647e-01, 1.022e-01, 4.689e-02, 6.326e-02, -8.381e-02, -1.032e-01, 2.427e-02, -3.634e-02, -2.123e-01) * s1_2_2;
   r5 += mat4x4<f16>(-8.519e-02, -3.002e-02, -8.583e-02, 9.239e-02, -5.718e-03, -1.546e-01, -8.972e-02, 1.433e-01, 2.628e-01, 1.735e-02, 3.418e-02, 3.651e-02, 9.191e-02, -3.427e-02, 1.483e-02, -2.873e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(3.001e-02, 3.342e-02, -6.392e-02, -2.725e-02, -3.741e-02, -5.061e-04, 2.146e-01, -2.015e-01, -9.322e-02, 5.873e-02, -4.053e-01, -6.701e-02, -1.037e-01, 3.591e-02, 2.873e-01, 1.601e-01) * s0_0_0;
   r1 += mat4x4<f16>(8.681e-02, 1.032e-02, 1.486e-02, 8.516e-03, -1.071e-01, 6.280e-04, 1.141e-01, -7.922e-03, 9.875e-02, 1.771e-01, 2.152e-03, -5.945e-02, 2.424e-02, 2.651e-02, -4.474e-02, 2.197e-02) * s0_0_0;
   r2 += mat4x4<f16>(-1.454e-01, -8.893e-03, -4.029e-03, 1.471e-01, -3.154e-01, -7.523e-03, -2.996e-02, 8.953e-02, -2.528e-01, -1.262e-01, -1.235e-01, 1.665e-01, 2.510e-01, -3.131e-02, -1.418e-02, 6.238e-02) * s0_0_0;
@@ -2999,11 +3015,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv2_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv2)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv2, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 600>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -3018,10 +3030,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 600u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(3, 2) + vec2i(vec2u(lane % 3u, lane / 3u));
+    tile[i] = vec4h(textureLoad(tex_conv2, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(3, 2);
 
   var s0_0_0: vec4h;
@@ -3054,24 +3078,24 @@ fn computeMain(
   r3 = vec4h(0.0);
   r4 = vec4h(0.0);
   r5 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-7.351e-02, -8.427e-02, -7.036e-04, -4.279e-02, -1.501e-02, -7.418e-02, -4.205e-02, -8.082e-02, -5.127e-02, 2.897e-01, 6.718e-02, -2.386e-02, 3.495e-02, 5.155e-02, 3.484e-02, -4.915e-03) * s0_0_0;
   r1 += mat4x4<f16>(-2.700e-02, -9.995e-03, 4.366e-02, -9.245e-03, 8.521e-02, -1.832e-02, 3.054e-02, -6.072e-03, 1.823e-01, 8.705e-02, -3.833e-03, 4.229e-02, -4.096e-02, -1.056e-02, 3.850e-02, -7.756e-02) * s0_0_0;
   r2 += mat4x4<f16>(-9.941e-03, 1.038e-01, 1.964e-02, 3.095e-02, -3.471e-03, 7.247e-02, 3.887e-02, 2.440e-02, 1.068e-01, -4.517e-02, -1.454e-01, -7.010e-02, -9.534e-03, -2.065e-02, -3.894e-03, 2.073e-02) * s0_0_0;
@@ -3180,24 +3204,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-8.867e-03, -4.268e-02, 9.703e-03, -3.290e-02, 6.617e-02, -1.494e-02, 2.478e-02, 1.649e-02, 2.365e-02, 1.114e-01, 1.704e-02, -2.937e-02, -2.208e-02, 2.222e-01, -1.192e-01, 1.106e-01) * s1_2_2;
   r4 += mat4x4<f16>(-5.716e-02, 1.233e-02, -5.682e-02, 6.772e-02, 2.136e-02, 9.992e-03, 5.651e-02, -5.248e-03, -1.316e-01, -6.516e-03, 3.861e-02, 1.114e-01, -8.750e-03, -1.192e-02, 9.189e-03, -1.613e-02) * s1_2_2;
   r5 += mat4x4<f16>(1.292e-01, 4.506e-02, 1.039e-03, 5.114e-02, -8.327e-02, -1.142e-02, -2.036e-01, -1.758e-03, 2.009e-01, 1.170e-01, -1.841e-01, 2.992e-02, -1.979e-01, -1.892e-02, 8.951e-02, -1.131e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(5.362e-02, 1.185e-02, 2.138e-02, 4.554e-03, -1.052e-01, 1.479e-01, -4.664e-03, 3.164e-02, 1.209e-01, -6.712e-02, -2.768e-02, 8.143e-02, -7.159e-02, -2.592e-03, -3.013e-02, -6.650e-03) * s0_0_0;
   r1 += mat4x4<f16>(4.836e-02, -2.452e-03, 4.287e-02, 1.079e-01, 5.226e-02, 5.827e-02, -1.651e-02, 6.172e-03, 3.479e-02, -6.804e-03, -1.277e-01, 1.077e-01, -1.195e-02, -1.208e-03, -2.473e-03, 5.951e-02) * s0_0_0;
   r2 += mat4x4<f16>(4.450e-02, -9.482e-03, -1.104e-01, -7.800e-02, -5.907e-02, 4.278e-02, -1.178e-01, -8.607e-02, 3.829e-02, -1.762e-01, -1.007e-02, 2.009e-02, -6.846e-02, 8.422e-02, -6.039e-02, 2.697e-02) * s0_0_0;
@@ -3306,24 +3330,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-4.439e-02, 9.046e-02, -7.399e-02, -9.971e-02, 8.067e-02, -9.307e-02, 1.168e-01, -1.787e-01, 1.838e-02, 1.541e-01, 4.112e-02, 1.295e-01, 9.160e-03, -1.439e-02, 6.323e-02, 3.969e-02) * s1_2_2;
   r4 += mat4x4<f16>(3.849e-02, 4.091e-03, 1.596e-03, -4.284e-02, -7.971e-02, -1.478e-01, -1.467e-02, -3.550e-02, -3.105e-02, -5.818e-02, -6.198e-03, 2.677e-02, -3.260e-02, -1.917e-02, 1.808e-03, -4.201e-02) * s1_2_2;
   r5 += mat4x4<f16>(-2.208e-01, -6.201e-02, 6.089e-02, -1.204e-01, 2.666e-01, 1.067e-01, 1.400e-02, 4.969e-02, 1.346e-01, 4.976e-03, 1.072e-01, 5.805e-02, 1.274e-01, -1.600e-02, 2.435e-02, 1.888e-03) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(6.887e-02, -2.720e-01, -3.668e-02, 6.456e-02, 3.296e-02, 2.778e-01, -6.195e-03, -4.439e-02, -5.800e-02, -1.253e-01, 2.966e-02, 5.178e-02, -2.117e-02, 1.933e-01, 2.670e-02, 2.740e-02) * s0_0_0;
   r1 += mat4x4<f16>(-1.686e-01, 5.199e-02, 9.556e-02, 6.229e-02, 1.020e-01, 4.421e-02, -9.901e-03, -4.158e-02, 5.216e-02, -6.466e-02, -7.664e-03, -2.485e-02, 2.802e-01, 1.091e-01, 1.056e-01, 1.657e-01) * s0_0_0;
   r2 += mat4x4<f16>(2.699e-02, -2.866e-02, 4.755e-03, -1.068e-01, -3.421e-02, 5.647e-02, -3.103e-02, 2.634e-02, -4.088e-02, -6.111e-02, -2.762e-01, -2.772e-01, 3.142e-02, -1.044e-01, -1.951e-01, -2.023e-01) * s0_0_0;
@@ -3468,11 +3492,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv3_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv3)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv3, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 600>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -3487,10 +3507,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 600u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(3, 2) + vec2i(vec2u(lane % 3u, lane / 3u));
+    tile[i] = vec4h(textureLoad(tex_conv3, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(3, 2);
 
   var s0_0_0: vec4h;
@@ -3523,24 +3555,24 @@ fn computeMain(
   r3 = vec4h(0.0);
   r4 = vec4h(0.0);
   r5 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-1.464e-02, 7.160e-03, 3.942e-02, 5.681e-03, -3.252e-02, 1.075e-02, -5.222e-03, -1.801e-02, 8.111e-02, -6.814e-03, 2.023e-02, 7.682e-03, -2.104e-01, 1.356e-01, -9.513e-02, 1.807e-01) * s0_0_0;
   r1 += mat4x4<f16>(-2.693e-02, -1.713e-02, 1.632e-02, -4.892e-03, -6.754e-02, -1.457e-02, -1.171e-01, 3.800e-04, 3.085e-03, 8.037e-03, 6.122e-03, -5.137e-02, 9.814e-03, -2.463e-02, 3.184e-03, -1.028e-02) * s0_0_0;
   r2 += mat4x4<f16>(-2.105e-02, 9.879e-03, 1.159e-02, 2.176e-03, -1.189e-01, -3.510e-02, 1.774e-02, -5.228e-02, -1.561e-02, 4.549e-02, 1.216e-01, 2.167e-02, -3.508e-01, -1.838e-01, 1.664e-01, -1.179e-01) * s0_0_0;
@@ -3649,24 +3681,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-2.166e-03, -3.664e-02, -2.890e-02, -7.004e-02, -8.957e-03, 7.485e-02, -3.445e-02, 9.257e-02, -2.996e-02, -3.167e-04, 4.150e-02, 2.213e-02, 8.171e-03, -1.107e-01, -3.697e-02, 3.252e-02) * s1_2_2;
   r4 += mat4x4<f16>(6.218e-03, 8.214e-02, 2.171e-04, -1.737e-03, 2.612e-02, 4.158e-02, -9.001e-02, 3.587e-02, -3.419e-03, 2.729e-02, 2.938e-02, -7.430e-03, 2.795e-02, -7.303e-02, -1.063e-01, -1.026e-01) * s1_2_2;
   r5 += mat4x4<f16>(-4.323e-01, -2.357e-02, -1.020e-01, -9.081e-02, 3.293e-01, -8.957e-03, 3.681e-02, -3.084e-02, 2.596e-02, -6.458e-02, -2.895e-02, 1.849e-02, -1.481e-01, 4.385e-02, -1.410e-01, 3.094e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(3.024e-02, -4.342e-02, -3.401e-02, -5.059e-02, 7.399e-02, -8.207e-03, 2.460e-02, 2.576e-02, -2.811e-02, -7.170e-03, -7.356e-02, -2.317e-02, -1.281e-03, 4.696e-03, 1.082e-01, 5.329e-02) * s0_0_0;
   r1 += mat4x4<f16>(6.362e-02, 8.892e-02, -2.568e-01, 3.746e-02, -1.074e-01, -5.870e-03, -9.884e-02, -1.469e-02, -4.702e-02, 1.770e-02, -1.335e-02, -1.074e-03, 1.030e-01, 1.506e-02, 1.747e-02, -8.445e-02) * s0_0_0;
   r2 += mat4x4<f16>(-3.070e-01, 2.448e-03, -1.706e-01, 1.001e-02, -1.918e-01, 7.095e-02, -5.060e-02, -2.508e-02, -5.736e-02, -2.691e-02, -4.953e-02, -4.820e-02, 9.223e-03, 3.961e-03, 3.455e-02, 4.221e-02) * s0_0_0;
@@ -3775,24 +3807,24 @@ fn computeMain(
   r3 += mat4x4<f16>(-1.162e-02, -1.389e-02, 4.456e-02, 3.687e-02, 8.882e-03, 3.839e-02, -3.167e-02, 2.397e-02, -4.550e-03, 3.633e-02, 1.590e-01, 2.135e-02, 1.948e-02, -4.300e-02, 2.035e-02, -5.001e-03) * s1_2_2;
   r4 += mat4x4<f16>(-2.484e-02, -4.330e-02, -2.163e-02, -1.840e-02, -3.840e-02, -4.991e-02, 3.163e-02, -1.094e-01, 4.964e-02, -2.153e-02, 7.371e-02, 5.536e-02, 4.899e-02, 3.133e-02, 6.273e-02, 2.422e-02) * s1_2_2;
   r5 += mat4x4<f16>(-2.087e-02, -1.596e-02, 3.144e-02, -5.535e-02, 6.437e-03, -1.028e-02, 6.311e-02, -1.229e-03, -1.319e-01, -5.255e-02, 4.851e-02, -1.705e-01, 1.626e-01, 6.770e-04, -1.746e-01, -3.627e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(3, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(3, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(3, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(3, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-7.349e-02, -1.168e-03, -2.531e-02, 9.265e-03, 3.803e-02, -3.234e-02, -2.190e-02, 1.472e-02, 5.526e-03, -2.047e-02, 1.856e-02, 1.219e-02, -1.084e-02, 8.177e-04, -3.591e-02, 1.364e-02) * s0_0_0;
   r1 += mat4x4<f16>(-2.978e-02, 1.588e-02, -1.802e-02, -1.664e-02, 7.712e-03, -2.377e-02, -4.902e-03, -9.026e-02, 6.549e-02, -3.178e-03, 2.153e-02, 1.419e-02, 1.627e-01, -4.500e-03, -5.958e-02, 2.301e-03) * s0_0_0;
   r2 += mat4x4<f16>(-6.507e-02, -6.028e-02, -1.079e-01, -1.092e-02, -1.343e-02, 2.579e-02, 1.135e-02, 6.770e-02, -1.034e-02, 8.313e-03, -3.086e-02, 5.321e-02, -4.504e-02, -1.128e-02, -8.038e-02, 1.266e-02) * s0_0_0;
@@ -4282,11 +4314,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_in_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_in)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_in, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -4301,10 +4329,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_in, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -4341,24 +4381,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-5.233e-02, -1.565e-01, -1.393e-01, -2.408e-01, 2.762e-01, -6.448e-02, 2.890e-04, -1.047e-01, 2.952e-01, 2.275e-02, 1.184e-02, 7.241e-02, -2.178e-01, 1.346e-02, -3.013e-02, -2.329e-02) * s0_0_0;
   r1 += mat4x4<f16>(2.494e-01, -2.653e-01, 3.808e-02, -2.733e-01, 1.411e-01, -1.594e-02, -2.578e-01, -2.269e-02, 6.116e-03, 4.747e-02, -2.154e-01, 2.695e-01, 3.510e-04, -2.645e-02, 2.118e-02, 1.756e-01) * s0_0_0;
   r2 += mat4x4<f16>(-1.187e-01, -3.232e-01, -1.168e-01, -1.297e-01, 2.273e-01, 2.066e-01, 1.184e-01, 1.506e-02, -2.125e-02, 3.171e-02, -1.042e-01, -8.551e-02, -1.313e-01, 1.631e-01, 8.299e-02, 3.536e-02) * s0_0_0;
@@ -4503,24 +4543,24 @@ fn computeMain(
   r5 += mat4x4<f16>(1.942e-02, 2.278e-01, -1.463e-01, -1.532e-01, -4.261e-02, -3.574e-01, 3.654e-02, -2.113e-01, 2.367e-01, -4.500e-02, -2.440e-02, -5.093e-01, -1.254e-01, 3.755e-01, 4.099e-02, 8.644e-02) * s1_2_2;
   r6 += mat4x4<f16>(-3.119e-02, 1.481e-02, -1.022e-02, 2.174e-01, 6.319e-02, -6.543e-01, 3.618e-02, 2.930e-01, -3.210e-02, -3.331e-01, -9.467e-02, -1.708e-01, -4.383e-01, 1.446e-01, 5.003e-02, 6.288e-02) * s1_2_2;
   r7 += mat4x4<f16>(8.042e-03, 3.511e-02, -1.482e-01, 5.507e-01, 2.665e-01, 4.244e-02, 1.365e-01, -4.074e-01, -8.598e-02, 1.054e-01, -1.522e-01, -4.775e-01, 6.389e-02, -4.134e-02, -4.088e-01, -5.786e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-2.922e-01, 2.072e-02, 1.721e-01, 2.772e-02, 4.645e-02, -2.427e-01, 6.724e-02, 1.849e-01, -2.585e-02, 2.848e-02, -4.425e-02, -3.651e-03, 2.607e-01, 1.212e-01, -2.849e-02, -1.560e-01) * s0_0_0;
   r1 += mat4x4<f16>(-1.258e-02, -3.823e-01, 6.554e-01, -7.859e-02, -2.523e-01, -1.181e-02, 1.791e-01, 2.551e-01, -4.235e-02, -4.196e-02, -1.084e-01, -3.799e-01, 8.667e-02, 2.512e-02, -2.283e-02, -5.530e-01) * s0_0_0;
   r2 += mat4x4<f16>(-1.896e-01, -2.195e-01, -1.732e-01, 8.279e-02, 1.468e-01, -3.758e-02, 8.376e-02, -4.716e-03, -3.879e-03, -2.071e-02, 6.577e-02, 1.033e-01, -9.829e-02, 4.424e-01, 8.779e-02, 4.375e-02) * s0_0_0;
@@ -4665,24 +4705,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-9.766e-02, -1.086e-01, -3.596e-02, -1.772e-01, 2.647e-01, 6.178e-02, -9.806e-03, -2.666e-01, -1.551e-01, -1.650e-01, 3.120e-02, 1.452e-01, 1.743e-01, 1.867e-01, 5.068e-02, 1.452e-01) * s1_2_2;
   r6 += mat4x4<f16>(8.548e-02, -2.219e-01, -2.021e-02, 5.674e-02, 8.823e-02, -3.293e-02, 1.728e-02, -3.505e-02, -4.415e-02, 4.705e-02, -7.954e-02, 4.091e-02, 5.435e-02, -2.008e-01, 4.295e-02, 2.603e-02) * s1_2_2;
   r7 += mat4x4<f16>(6.953e-02, -4.615e-02, 3.556e-01, -2.329e-01, 2.975e-02, -2.654e-02, -1.882e-01, 2.198e-01, -4.649e-02, 8.337e-03, 6.364e-02, -2.662e-03, 1.373e-01, 2.921e-02, -1.426e-01, -1.305e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(2.079e-01, 1.572e-01, 4.228e-02, 2.544e-01, 7.171e-01, 1.453e-02, 3.402e-02, -1.134e-01, 5.420e-02, 1.145e-02, -1.454e-01, -2.445e-01, -3.299e-01, 4.444e-01, 8.618e-02, -2.009e-01) * s0_0_0;
   r1 += mat4x4<f16>(-1.237e-01, 1.558e-02, -3.868e-01, 1.508e-01, 1.294e-02, 4.040e-02, -1.000e+00, -5.195e-01, -3.480e-02, -3.653e-02, -4.611e-01, -2.357e-01, 3.094e-02, 2.746e-02, 1.291e-01, -4.360e-02) * s0_0_0;
   r2 += mat4x4<f16>(-4.082e-01, 3.340e-01, 1.908e-01, -1.634e-01, 3.715e-01, -2.912e-01, -1.663e-01, -6.305e-02, 4.095e-02, -3.504e-01, -8.713e-02, -3.029e-03, -2.363e-01, -2.536e-01, -1.023e-01, 4.420e-02) * s0_0_0;
@@ -4827,24 +4867,24 @@ fn computeMain(
   r5 += mat4x4<f16>(4.504e-02, 1.887e-01, 3.504e-02, 5.123e-02, 5.651e-02, 3.460e-01, 1.547e-02, -5.329e-01, 1.814e-02, 1.037e-01, -5.719e-02, 2.041e-02, -1.034e-01, -7.869e-02, -3.701e-02, 1.172e-01) * s1_2_2;
   r6 += mat4x4<f16>(1.271e-01, -2.374e-01, 3.555e-02, 9.360e-02, -1.428e-01, -4.775e-01, -4.839e-02, -1.014e-02, -6.280e-02, 5.264e-01, -1.701e-02, -6.143e-02, -7.118e-03, 1.627e-01, -5.742e-02, 7.687e-02) * s1_2_2;
   r7 += mat4x4<f16>(2.648e-02, 3.623e-02, -2.035e-02, -8.122e-02, 2.369e-01, 5.453e-02, 6.074e-01, 8.775e-01, -1.828e-01, -8.364e-02, -1.154e-01, -6.140e-01, -2.034e-01, 5.508e-02, -3.154e-01, 2.727e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_in_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_in_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_in_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-1.570e-01, -5.713e-02, -3.193e-02, -1.078e-01, -3.008e-01, -8.995e-02, -9.058e-02, 1.013e-01, -1.065e-01, 4.244e-02, 1.766e-02, 1.512e-02, 2.332e-01, -1.340e-01, 1.534e-02, 9.908e-03) * s0_0_0;
   r1 += mat4x4<f16>(-1.138e-02, -8.727e-02, -1.839e-01, 8.035e-02, -7.866e-02, -1.346e-02, -1.284e-01, -2.278e-01, -3.516e-02, 2.748e-02, 1.218e-01, 8.110e-02, -2.147e-02, -2.683e-01, -6.381e-03, -2.024e-01) * s0_0_0;
   r2 += mat4x4<f16>(-4.298e-02, 2.519e-01, 1.540e-01, -1.290e-01, 2.881e-01, 2.326e-01, 1.123e-01, -5.038e-03, -4.575e-02, 1.763e-01, -9.414e-03, -4.960e-02, 5.918e-02, -2.261e-01, 5.185e-02, 1.591e-01) * s0_0_0;
@@ -5031,11 +5071,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv1_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv1)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv1, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -5050,10 +5086,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv1, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -5090,24 +5138,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-2.660e-01, -3.701e-01, -6.331e-02, 1.789e-01, -4.992e-02, 3.382e-01, 8.612e-02, 6.650e-02, -3.252e-02, -1.110e-01, 6.849e-02, -4.223e-02, 2.433e-01, -1.261e-01, -7.079e-02, -6.738e-02) * s0_0_0;
   r1 += mat4x4<f16>(-1.091e-01, 7.264e-02, 8.963e-02, -2.696e-01, -2.999e-02, -2.573e-02, 5.841e-02, -1.051e-02, 2.508e-02, 1.449e-02, 4.468e-03, 3.193e-03, -1.546e-01, 6.042e-02, 9.947e-03, -2.396e-01) * s0_0_0;
   r2 += mat4x4<f16>(-2.363e-03, -2.627e-02, 1.012e-01, -6.378e-02, 8.503e-02, 4.859e-02, -3.114e-01, 7.609e-02, -1.007e-01, -4.210e-03, 1.563e-01, 7.433e-02, 3.587e-01, 3.037e-01, 4.582e-01, 2.695e-01) * s0_0_0;
@@ -5252,24 +5300,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-9.065e-02, -4.506e-03, -6.113e-01, 7.199e-02, -1.883e-02, 4.288e-02, -1.851e-01, -9.140e-03, -2.634e-01, -2.594e-01, -2.334e-02, 2.439e-02, -1.609e-01, -1.434e-01, -6.856e-01, 1.065e-03) * s1_2_2;
   r6 += mat4x4<f16>(1.018e-01, -4.732e-02, 3.372e-02, -7.890e-03, -4.200e-02, 3.211e-02, 4.278e-03, 5.481e-03, 2.195e-02, 8.778e-02, -2.431e-02, 4.406e-02, 3.775e-02, 6.303e-03, 2.401e-02, -9.812e-03) * s1_2_2;
   r7 += mat4x4<f16>(-2.842e-02, -1.789e-02, -4.222e-03, 2.209e-01, -3.529e-02, 1.082e-01, -2.590e-02, 6.522e-02, -2.684e-02, -2.221e-01, -3.018e-02, -9.712e-02, 1.010e-01, -4.234e-02, 7.548e-03, -1.234e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-1.270e-01, 1.150e-01, 1.548e-01, 6.411e-02, 1.750e-01, 1.808e-03, -9.863e-02, 1.338e-01, -1.161e-01, 2.994e-01, 5.675e-02, -3.407e-01, -1.914e-01, -8.981e-02, 2.397e-01, -8.527e-02) * s0_0_0;
   r1 += mat4x4<f16>(6.364e-02, -1.932e-02, -3.946e-02, -4.684e-02, 3.024e-02, 6.435e-03, 1.953e-02, -7.570e-02, 4.922e-03, 1.261e-01, 4.468e-03, 9.088e-02, -4.092e-02, -3.341e-02, 1.783e-01, 4.723e-02) * s0_0_0;
   r2 += mat4x4<f16>(2.180e-01, -3.022e-02, -1.616e-01, -9.400e-03, 2.201e-01, 2.769e-02, 8.386e-03, -8.274e-03, -1.453e-01, -1.268e-01, 1.721e-01, -1.384e-01, 7.363e-02, -1.617e-01, 3.184e-01, -6.635e-02) * s0_0_0;
@@ -5414,24 +5462,24 @@ fn computeMain(
   r5 += mat4x4<f16>(1.076e-01, 7.014e-03, 1.082e-01, -7.193e-02, -1.975e-01, -2.607e-01, -1.000e+00, -2.009e-02, 3.451e-01, 3.363e-02, -1.000e+00, -1.041e-01, 4.618e-02, 1.724e-01, -1.000e+00, 3.213e-02) * s1_2_2;
   r6 += mat4x4<f16>(-2.372e-02, 6.739e-02, -2.901e-03, 1.021e-02, -1.280e-02, 4.645e-02, -2.266e-03, -7.966e-03, -3.040e-01, -5.068e-02, 8.737e-04, 6.197e-03, 4.321e-02, -2.173e-02, 1.986e-02, -2.094e-03) * s1_2_2;
   r7 += mat4x4<f16>(1.196e-02, 8.027e-02, 2.068e-04, -1.096e-01, 3.031e-02, 1.188e-02, -4.481e-03, 7.441e-02, -7.225e-03, 1.614e-01, -3.000e-03, 1.637e-01, -1.093e-01, -2.878e-02, 2.972e-02, -2.558e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(6.517e-02, -1.475e-01, -1.856e-01, -2.177e-01, 3.385e-01, -4.475e-01, -6.899e-02, -5.772e-02, -4.457e-02, 1.094e-01, -6.316e-02, -1.211e-01, 1.562e-01, -1.962e-01, 2.658e-02, 6.176e-02) * s0_0_0;
   r1 += mat4x4<f16>(-3.593e-02, 2.098e-02, 9.024e-02, 1.182e-01, 5.574e-03, 6.600e-02, -4.538e-02, 3.421e-02, -1.489e-01, -4.621e-02, -5.565e-02, -1.160e-01, 8.706e-02, -1.976e-02, -2.672e-02, 1.333e-01) * s0_0_0;
   r2 += mat4x4<f16>(-6.015e-01, 4.788e-02, -5.657e-02, 9.323e-03, -1.893e-02, -1.631e-01, 1.544e-01, -9.151e-02, -1.115e-01, -1.400e-01, -1.870e-01, -1.058e-01, -1.277e-02, 1.157e-01, -2.939e-01, 1.667e-01) * s0_0_0;
@@ -5576,24 +5624,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-3.169e-01, 1.081e-01, -1.000e+00, -6.987e-02, -7.621e-02, -3.352e-02, 1.999e-01, 4.718e-02, 2.549e-01, 2.081e-01, -1.000e+00, -9.131e-02, -4.696e-01, -9.937e-02, -5.350e-01, -4.990e-02) * s1_2_2;
   r6 += mat4x4<f16>(3.051e-01, 2.875e-02, -1.868e-02, 7.511e-03, -3.932e-03, 2.667e-02, -1.550e-02, -1.805e-03, -2.047e-02, 6.178e-02, 1.766e-02, -2.779e-02, -8.300e-02, 1.027e-01, 1.311e-02, -1.774e-02) * s1_2_2;
   r7 += mat4x4<f16>(2.723e-02, -5.904e-02, -1.356e-02, -9.431e-02, -8.911e-03, -2.756e-02, 1.798e-02, -1.689e-01, -8.538e-03, -1.369e-01, 1.484e-02, 2.644e-02, 1.344e-02, 1.059e-01, 3.156e-04, 6.445e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv1_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-2.364e-02, -2.217e-01, -5.362e-02, -9.120e-04, -3.109e-01, -1.737e-01, -5.209e-02, -2.551e-02, 2.035e-01, 4.970e-02, -5.529e-01, 1.554e-02, 4.009e-02, 2.282e-01, -1.324e-01, 1.433e-01) * s0_0_0;
   r1 += mat4x4<f16>(-1.774e-02, -4.142e-02, 4.971e-02, 5.120e-02, -8.797e-02, -3.139e-02, 2.188e-02, -1.310e-02, -9.454e-03, -7.201e-02, -7.330e-02, -2.270e-01, 2.541e-02, 4.666e-02, -3.232e-02, -2.845e-02) * s0_0_0;
   r2 += mat4x4<f16>(1.359e-01, 1.919e-02, 5.858e-02, 7.707e-02, -5.126e-01, -1.575e-01, -8.505e-02, 1.218e-01, 1.784e-01, -1.506e-02, 4.361e-02, -3.739e-02, -5.291e-02, -2.200e-01, -1.351e-01, -5.974e-02) * s0_0_0;
@@ -5780,11 +5828,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv2_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv2)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv2, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -5799,10 +5843,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv2, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -5839,24 +5895,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-6.967e-01, -6.875e-01, 4.303e-02, 4.827e-01, -1.000e+00, 2.296e-02, -4.403e-02, -1.483e-01, -1.000e+00, -5.746e-02, -8.162e-02, -1.923e-03, -1.000e+00, -1.710e-02, 3.158e-02, 1.135e-01) * s0_0_0;
   r1 += mat4x4<f16>(3.958e-02, -1.623e-01, -2.496e-02, -4.040e-02, -1.522e-02, -1.005e-03, -8.900e-02, -1.873e-02, -1.476e-02, 5.632e-02, -2.485e-02, -6.215e-02, 4.742e-02, -4.135e-02, -8.296e-02, -7.113e-02) * s0_0_0;
   r2 += mat4x4<f16>(-5.453e-01, -2.194e-01, 2.251e-01, 8.519e-02, -3.485e-01, -6.829e-02, 2.100e-02, 1.880e-01, -6.173e-02, -1.066e-01, 3.787e-02, -2.179e-01, 1.769e-02, 6.142e-02, 4.820e-03, -1.196e-01) * s0_0_0;
@@ -6001,24 +6057,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-8.868e-02, -2.167e-02, 1.050e-02, -4.896e-02, -3.477e-02, -1.676e-02, -8.590e-02, -4.478e-02, 1.727e-01, -9.088e-04, -3.461e-02, 7.789e-02, -7.978e-02, 9.448e-03, -6.834e-02, 1.020e-01) * s1_2_2;
   r6 += mat4x4<f16>(5.432e-02, 4.458e-03, -2.103e-01, 1.810e-02, -2.760e-01, 1.160e-02, 1.486e-01, -3.340e-03, -1.762e-01, -1.891e-02, 1.260e-02, 3.570e-03, -1.094e-01, -4.881e-03, 1.943e-01, -7.971e-03) * s1_2_2;
   r7 += mat4x4<f16>(-4.302e-02, -2.387e-01, -6.203e-02, -2.697e-02, -7.825e-02, -1.372e-01, -7.516e-02, -2.274e-01, -2.891e-02, 2.872e-01, 6.935e-02, 1.047e-01, -7.398e-02, -4.307e-02, 6.810e-03, -3.582e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-1.378e-01, -4.955e-02, 9.676e-02, -1.637e-01, -3.847e-01, 4.632e-02, 6.490e-03, 1.174e-01, 3.778e-01, -1.320e-01, -2.434e-01, 3.452e-02, -8.249e-01, -2.119e-01, 1.889e-01, 4.390e-02) * s0_0_0;
   r1 += mat4x4<f16>(3.144e-02, -7.065e-02, 4.081e-02, -1.870e-01, -1.472e-02, -5.153e-02, -1.228e-01, -1.883e-01, -1.903e-02, -7.192e-02, -4.261e-02, -2.931e-02, -2.421e-03, 5.864e-02, 6.456e-02, 3.422e-04) * s0_0_0;
   r2 += mat4x4<f16>(1.853e-01, 3.260e-02, -2.282e-02, -2.293e-01, 3.097e-02, 1.743e-02, 3.790e-02, -7.782e-02, -8.878e-02, -5.135e-02, -3.577e-02, -1.514e-02, 4.015e-02, 5.457e-03, 2.009e-02, -2.040e-01) * s0_0_0;
@@ -6163,24 +6219,24 @@ fn computeMain(
   r5 += mat4x4<f16>(4.878e-02, -1.943e-02, 8.754e-02, 8.461e-02, 1.070e-03, 2.385e-02, -3.620e-01, -1.000e+00, 5.964e-02, 1.120e-02, 7.022e-02, 1.052e-02, -6.284e-02, 2.025e-02, -3.036e-01, -7.602e-01) * s1_2_2;
   r6 += mat4x4<f16>(-9.316e-04, -1.466e-02, -2.294e-01, 6.321e-02, -3.336e-01, 1.831e-02, 1.006e-01, 1.662e-03, 1.974e-01, 3.221e-02, -8.304e-02, -4.652e-02, 4.371e-01, -3.670e-03, 4.734e-02, -2.245e-02) * s1_2_2;
   r7 += mat4x4<f16>(1.554e-02, 2.445e-01, 7.541e-02, 2.922e-02, -2.965e-02, 2.407e-01, -8.355e-02, 7.299e-02, -1.068e-02, 1.189e-01, -7.246e-02, 4.326e-04, 6.547e-02, 5.047e-03, -1.279e-01, -1.326e-01) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(-1.000e+00, 3.635e-01, -1.590e-01, -9.703e-03, -1.000e+00, 2.012e-01, -9.757e-02, 7.830e-02, -1.623e-02, -4.245e-01, -2.313e-01, -1.872e-01, -1.000e+00, 6.819e-02, -1.841e-01, 4.676e-03) * s0_0_0;
   r1 += mat4x4<f16>(-8.041e-03, -8.116e-02, 1.090e-01, 1.233e-01, 1.827e-02, -1.801e-01, -2.899e-02, -4.683e-03, -8.841e-03, 8.105e-02, -1.667e-01, 1.558e-01, 1.835e-02, -6.944e-02, 9.281e-03, -7.079e-02) * s0_0_0;
   r2 += mat4x4<f16>(5.835e-02, -7.056e-02, -6.495e-02, -6.503e-02, 1.479e-01, -7.730e-02, 3.363e-02, 7.895e-02, 4.134e-02, -8.066e-02, -1.837e-01, -1.671e-02, 8.280e-02, -4.835e-02, 4.572e-02, -1.535e-01) * s0_0_0;
@@ -6325,24 +6381,24 @@ fn computeMain(
   r5 += mat4x4<f16>(2.081e-02, -1.347e-02, -2.453e-01, 4.539e-02, 6.803e-02, 1.251e-02, -1.418e-01, -1.920e-01, 1.426e-02, 1.290e-02, 1.104e-02, 3.449e-01, -5.543e-01, -3.178e-02, 1.306e-01, 8.244e-02) * s1_2_2;
   r6 += mat4x4<f16>(-6.172e-02, -1.692e-03, 1.206e-01, 1.333e-03, 6.511e-02, -3.898e-02, 8.375e-02, 5.773e-02, -3.588e-02, 1.383e-02, -7.021e-02, -3.042e-02, -8.415e-02, -2.453e-02, -1.564e-02, 4.744e-02) * s1_2_2;
   r7 += mat4x4<f16>(-3.510e-02, 7.438e-02, -3.127e-02, -8.930e-02, 1.227e-02, 2.470e-01, -2.821e-02, -3.430e-02, 4.190e-02, -7.335e-02, 9.717e-02, -5.731e-02, 9.032e-03, -2.273e-01, -7.173e-03, -3.259e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv2_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-8.745e-01, 1.059e-01, -4.029e-04, -1.412e-01, -1.000e+00, -2.807e-01, -2.407e-02, 3.358e-02, -1.000e+00, 1.618e-03, 5.608e-02, 8.795e-02, -1.000e+00, -1.662e-02, -1.243e-01, -1.103e-03) * s0_0_0;
   r1 += mat4x4<f16>(-5.082e-03, -6.123e-02, 1.262e-02, -4.715e-02, 2.606e-02, 7.434e-03, -1.147e-01, 3.601e-02, 4.657e-02, 1.666e-02, 5.594e-02, -1.816e-02, -1.948e-02, 3.710e-02, 1.014e-01, -4.058e-02) * s0_0_0;
   r2 += mat4x4<f16>(5.300e-02, -1.002e-01, 1.449e-02, 3.294e-02, 3.790e-02, 6.637e-02, -5.023e-02, -8.274e-02, -5.289e-02, -3.762e-02, -1.690e-03, -2.312e-02, -9.078e-02, 1.588e-02, 6.961e-03, 1.551e-02) * s0_0_0;
@@ -6529,11 +6585,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv3_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv3)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv3, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -6548,10 +6600,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv3, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -6588,24 +6652,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-5.566e-03, 5.582e-02, -1.868e-02, 3.656e-02, -5.368e-01, -1.649e-01, -6.126e-02, 3.162e-02, -3.532e-01, -9.410e-02, 1.735e-02, -3.047e-02, -4.539e-02, -3.805e-01, -4.215e-02, -4.958e-02) * s0_0_0;
   r1 += mat4x4<f16>(1.067e-02, 6.314e-02, 1.195e-01, 9.828e-02, -5.735e-02, -1.762e-01, -3.319e-01, -8.894e-02, -3.169e-02, -3.500e-02, 8.792e-02, 5.658e-02, 7.158e-02, -4.522e-02, 2.119e-01, -7.838e-02) * s0_0_0;
   r2 += mat4x4<f16>(-7.801e-02, -1.147e-01, 2.879e-02, -6.333e-03, -1.605e-01, 5.404e-02, -2.092e-01, -1.506e-01, -9.380e-01, -1.007e-01, -1.666e-01, 1.796e-01, -2.352e-01, -2.792e-02, 2.040e-01, -3.018e-02) * s0_0_0;
@@ -6750,24 +6814,24 @@ fn computeMain(
   r5 += mat4x4<f16>(5.221e-03, -2.164e-01, 2.142e-01, -2.844e-01, 2.136e-02, -3.116e-01, 1.342e-01, -5.634e-01, 1.389e-02, 6.287e-02, -1.263e-01, -8.591e-01, 1.448e-01, -2.470e-01, 2.472e-01, -8.596e-01) * s1_2_2;
   r6 += mat4x4<f16>(2.119e-02, -1.934e-02, -7.350e-02, -1.156e-01, 7.443e-03, -2.174e-01, 1.058e-01, -7.984e-02, 1.048e-02, -1.599e-02, 2.157e-01, 6.165e-02, 4.843e-02, -7.366e-03, 9.743e-03, 9.937e-02) * s1_2_2;
   r7 += mat4x4<f16>(-1.943e-03, -1.896e-02, -5.421e-02, 3.111e-03, -3.528e-02, -1.540e-01, -2.235e-02, -9.770e-03, 1.600e-01, -1.987e-01, 1.395e-01, 3.090e-02, -1.271e-01, -3.584e-01, -3.600e-02, -3.781e-03) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-6.618e-03, 4.990e-02, -1.644e-02, 3.122e-02, -2.314e-02, -5.546e-02, -7.040e-04, -4.007e-02, -8.523e-02, -1.500e-01, 2.601e-02, 1.838e-01, 1.972e-01, 4.150e-02, 5.605e-03, -9.838e-03) * s0_0_0;
   r1 += mat4x4<f16>(-2.792e-02, 9.126e-02, 3.794e-02, 3.186e-02, 6.714e-02, 8.741e-03, -4.465e-02, 5.128e-02, -4.694e-02, -6.922e-02, 1.120e-01, 8.850e-02, -8.310e-02, -4.648e-02, -3.954e-02, -8.313e-02) * s0_0_0;
   r2 += mat4x4<f16>(-6.269e-02, 1.002e-01, 1.574e-01, -1.971e-02, 3.197e-02, -8.000e-02, -4.710e-02, -7.461e-02, -5.314e-02, -7.805e-02, 1.150e-02, 1.884e-01, 1.992e-02, 5.818e-02, -2.024e-01, 3.812e-02) * s0_0_0;
@@ -6912,24 +6976,24 @@ fn computeMain(
   r5 += mat4x4<f16>(3.689e-02, -4.476e-01, 1.036e-01, -6.690e-01, 1.297e-01, -1.872e-01, -1.242e-01, 3.025e-01, 1.910e-01, -3.089e-02, 2.024e-01, -2.593e-01, 8.492e-02, -3.565e-01, -1.868e-01, 3.287e-02) * s1_2_2;
   r6 += mat4x4<f16>(2.469e-02, -6.272e-02, -1.436e-02, -1.349e-02, -1.343e-02, -1.481e-02, -2.444e-02, -1.315e-01, 1.752e-02, 3.282e-01, -8.056e-02, 1.106e-01, 1.749e-02, -8.271e-02, -4.700e-02, -1.674e-01) * s1_2_2;
   r7 += mat4x4<f16>(1.324e-01, -1.107e-01, -1.124e-01, -1.181e-02, -2.219e-02, 4.203e-02, 1.717e-01, 1.026e-02, 1.192e-01, 9.844e-02, -9.744e-02, -1.685e-02, 9.449e-02, -1.557e-01, 1.109e-01, 2.004e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(1.147e-01, -6.638e-02, -1.566e-02, -6.200e-02, -4.753e-02, 8.263e-03, -1.618e-02, 3.052e-02, 3.675e-02, 1.126e-02, -2.055e-03, 1.456e-03, -2.165e-01, -1.322e-01, 8.949e-03, -7.896e-03) * s0_0_0;
   r1 += mat4x4<f16>(-2.048e-02, 3.220e-02, 1.327e-01, 1.867e-02, -2.167e-02, 2.420e-02, 1.268e-01, 4.412e-02, -3.224e-02, 3.176e-03, 1.185e-01, 7.541e-02, 5.031e-02, -5.441e-02, -1.757e-01, 1.133e-01) * s0_0_0;
   r2 += mat4x4<f16>(1.987e-02, 8.325e-02, 3.345e-02, 1.379e-04, 8.777e-02, 1.524e-01, 7.643e-02, 1.604e-01, -1.003e-01, -1.623e-02, -1.387e-02, 1.572e-01, 1.344e-01, 4.564e-01, 1.664e-01, 1.675e-01) * s0_0_0;
@@ -7074,24 +7138,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-2.159e-01, 1.931e-01, 8.956e-02, 4.804e-01, -2.193e-01, -1.065e-01, 2.479e-02, 4.841e-02, -1.343e-01, 3.045e-01, -2.244e-01, 3.878e-01, 1.142e-01, 1.063e-01, 7.736e-02, 7.060e-03) * s1_2_2;
   r6 += mat4x4<f16>(3.097e-02, 1.259e-01, 7.943e-03, -6.728e-02, 4.903e-02, -1.588e-01, 2.070e-01, 9.740e-02, -1.596e-02, -4.207e-02, -5.372e-02, -4.061e-02, 8.064e-03, -1.236e-02, -7.283e-02, 6.781e-02) * s1_2_2;
   r7 += mat4x4<f16>(-6.331e-03, -1.265e-02, -1.853e-01, 3.388e-03, -2.190e-02, 8.629e-02, -1.810e-02, 2.760e-03, 1.535e-01, -1.906e-02, -3.168e-02, 1.090e-02, 7.797e-02, 2.633e-02, -5.392e-03, -1.912e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv3_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-1.107e-01, 1.689e-01, -2.969e-03, 4.319e-02, -1.166e-01, -1.746e-02, 2.057e-02, -7.711e-02, 4.620e-03, -5.661e-02, 1.611e-02, 3.090e-02, 1.840e-01, 1.440e-01, 6.906e-02, 7.090e-02) * s0_0_0;
   r1 += mat4x4<f16>(-2.800e-02, -2.086e-02, 6.098e-02, -7.688e-02, 1.917e-02, -1.892e-01, -5.838e-02, -3.488e-02, 4.922e-02, 1.078e-01, 1.079e-01, -2.924e-02, 6.267e-02, 1.382e-01, 1.740e-01, 1.789e-01) * s0_0_0;
   r2 += mat4x4<f16>(3.048e-02, 1.342e-01, -1.801e-01, 9.535e-03, -3.565e-02, 9.690e-02, 4.777e-02, -6.253e-02, 3.724e-02, 1.299e-01, 1.209e-01, -1.026e-01, 3.925e-02, 3.182e-01, -1.418e-01, 1.153e-01) * s0_0_0;
@@ -7278,11 +7342,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv4_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv4)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv4, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -7297,10 +7357,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv4, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -7337,24 +7409,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(-9.158e-02, -1.115e-01, -8.965e-02, -3.132e-01, -3.631e-03, -1.379e-01, 1.007e-01, -2.405e-01, -8.424e-02, 6.571e-02, -6.992e-02, 1.529e-01, -5.305e-02, -4.569e-02, -2.235e-02, -8.081e-02) * s0_0_0;
   r1 += mat4x4<f16>(2.913e-02, -1.876e-01, 2.052e-01, -9.143e-02, -1.574e-01, 7.522e-02, 6.399e-03, 1.038e-02, -2.002e-04, 1.134e-01, -1.369e-02, 1.362e-01, 1.450e-03, -1.942e-02, -4.251e-02, 4.705e-02) * s0_0_0;
   r2 += mat4x4<f16>(-1.216e-01, -6.143e-02, 3.450e-02, -9.073e-02, -5.621e-02, -8.963e-02, -9.263e-02, -3.031e-01, 6.074e-02, 3.286e-02, 5.654e-02, 3.320e-01, 1.203e-02, 6.291e-02, -6.083e-02, -4.365e-02) * s0_0_0;
@@ -7499,24 +7571,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-4.966e-02, 5.272e-02, 1.688e-02, 7.751e-02, 4.045e-02, -4.473e-02, -1.764e-02, 6.044e-03, -1.710e-03, -4.383e-02, -2.216e-02, -1.695e-02, 1.912e-02, -3.319e-03, 1.159e-02, -5.097e-02) * s1_2_2;
   r6 += mat4x4<f16>(3.679e-02, 7.420e-02, 7.016e-02, 9.009e-02, -2.960e-02, 1.401e-01, 7.847e-02, 5.439e-02, -1.390e-01, 6.840e-02, 4.345e-02, 6.921e-02, -1.071e-02, 3.452e-02, 1.007e-01, 1.173e-02) * s1_2_2;
   r7 += mat4x4<f16>(-1.422e-01, -1.310e-01, 1.369e-01, -6.820e-02, -5.764e-02, -9.041e-02, 1.712e-01, 5.841e-02, 8.619e-02, 1.061e-01, -1.501e-02, -1.135e-01, 3.882e-03, 1.842e-01, 1.284e-01, 5.167e-03) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-2.708e-02, 2.285e-02, 2.333e-02, -1.102e-01, -1.110e-01, -3.043e-01, 9.086e-02, -1.974e-02, 2.740e-03, 2.217e-02, -1.781e-01, 1.102e-01, -5.806e-02, -3.809e-02, 1.044e-01, 5.790e-03) * s0_0_0;
   r1 += mat4x4<f16>(-1.049e-03, -9.416e-03, 6.473e-02, 5.160e-02, -1.123e-01, 3.368e-02, -2.059e-02, -2.122e-02, 1.770e-02, -4.619e-02, -1.371e-01, -3.791e-02, 5.113e-02, -9.947e-02, 3.469e-02, 1.067e-02) * s0_0_0;
   r2 += mat4x4<f16>(-4.887e-02, 7.323e-02, 1.188e-01, 1.304e-01, -4.759e-02, 1.968e-01, 1.516e-01, 4.367e-01, 1.383e-01, 1.062e-01, 8.603e-02, 2.898e-01, -5.808e-02, -4.461e-02, -1.165e-01, 5.670e-02) * s0_0_0;
@@ -7661,24 +7733,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-5.407e-02, 4.060e-02, 5.769e-02, 1.574e-04, 3.304e-02, -1.349e-01, 5.711e-03, 3.267e-03, 3.566e-02, -2.326e-02, -4.824e-03, 2.683e-02, -1.336e-02, -4.536e-02, 1.796e-02, -4.678e-02) * s1_2_2;
   r6 += mat4x4<f16>(1.405e-02, -5.278e-02, -1.230e-01, -6.202e-03, 7.424e-02, 4.896e-02, -1.874e-01, -5.102e-02, 2.945e-03, 5.039e-02, -1.127e-01, -2.002e-02, -5.192e-02, 5.216e-02, -1.257e-01, -1.188e-01) * s1_2_2;
   r7 += mat4x4<f16>(7.359e-02, 9.862e-02, -8.888e-03, -3.226e-02, -1.407e-01, -1.400e-01, -3.525e-02, -4.231e-02, 3.259e-02, -1.373e-01, 1.226e-01, 2.671e-02, -4.664e-02, 2.225e-01, 5.893e-02, 4.797e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(-2.915e-02, -1.830e-01, 1.010e-01, -2.927e-01, -1.023e-01, 1.808e-01, 6.735e-02, -1.758e-02, 8.710e-02, -1.645e-01, 3.561e-02, -3.741e-01, -1.088e-01, 2.091e-02, -1.820e-01, -5.331e-02) * s0_0_0;
   r1 += mat4x4<f16>(3.703e-02, -9.459e-02, 5.822e-02, -1.228e-01, -2.756e-02, 3.434e-02, 6.186e-02, -3.392e-03, 3.344e-02, -2.185e-01, -8.543e-02, 5.122e-02, 3.849e-02, 1.823e-01, 3.468e-02, 2.952e-02) * s0_0_0;
   r2 += mat4x4<f16>(-6.476e-02, -2.876e-01, -2.498e-01, -1.000e+00, 3.677e-02, -1.681e-01, 8.001e-03, 5.618e-03, -1.326e-01, -2.203e-01, -2.599e-01, -7.257e-01, 1.487e-01, 5.158e-02, 2.562e-01, -5.468e-02) * s0_0_0;
@@ -7823,24 +7895,24 @@ fn computeMain(
   r5 += mat4x4<f16>(2.504e-02, -1.476e-02, -1.615e-02, 8.025e-03, 3.955e-02, -1.054e-01, -3.424e-02, 2.781e-02, 1.681e-03, 8.371e-02, 5.793e-03, 1.075e-02, 9.847e-05, -1.834e-02, 2.823e-02, 2.254e-02) * s1_2_2;
   r6 += mat4x4<f16>(9.853e-02, 2.994e-02, -7.829e-03, 5.050e-02, -4.154e-01, 1.189e-01, 1.230e-01, 5.103e-02, 5.777e-02, 1.036e-02, -3.247e-01, -3.794e-02, 1.304e-01, 6.953e-02, -3.083e-01, 3.800e-02) * s1_2_2;
   r7 += mat4x4<f16>(7.094e-02, 7.739e-02, -2.566e-02, -7.312e-03, 1.658e-01, 4.053e-01, -1.101e-03, 1.101e-01, 1.104e-01, 9.370e-02, 1.003e-01, -1.120e-01, 2.817e-02, 1.613e-02, 4.140e-02, 2.910e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv4_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-2.533e-02, -9.334e-03, 5.627e-02, 6.140e-02, -1.188e-01, -1.762e-01, 1.060e-01, -1.780e-01, -1.507e-01, 2.184e-02, 4.641e-02, 1.310e-01, 2.001e-01, 1.198e-02, 5.536e-03, -2.198e-01) * s0_0_0;
   r1 += mat4x4<f16>(1.004e-01, -4.835e-02, 6.468e-02, -5.820e-02, -5.784e-02, -2.298e-02, -4.079e-03, -6.563e-02, 1.281e-01, 1.329e-01, -5.063e-03, 3.526e-02, 9.236e-02, -2.923e-02, 1.697e-02, 5.995e-02) * s0_0_0;
   r2 += mat4x4<f16>(-4.135e-02, 5.231e-02, -4.860e-03, -2.559e-01, 6.611e-02, 3.076e-02, -1.810e-02, -2.220e-01, -6.590e-02, 9.269e-02, 3.453e-02, -2.598e-01, -5.164e-02, -7.405e-02, -1.472e-01, 3.732e-01) * s0_0_0;
@@ -8027,11 +8099,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv5_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv5)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv5, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -8046,10 +8114,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv5, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -8086,24 +8166,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(1.634e-01, -6.214e-02, 7.712e-03, -5.901e-02, 7.487e-02, -5.086e-02, 1.081e-01, 5.205e-02, 9.149e-02, -6.819e-02, 1.585e-01, -6.229e-04, -4.802e-02, -6.540e-02, 1.804e-02, 5.933e-02) * s0_0_0;
   r1 += mat4x4<f16>(-5.969e-02, -3.921e-02, 6.704e-02, 5.661e-02, 4.734e-02, 2.947e-02, -4.790e-02, -5.252e-02, -5.025e-04, 1.012e-02, 3.916e-02, -7.856e-02, -1.196e-01, 1.657e-02, -7.941e-02, 3.936e-02) * s0_0_0;
   r2 += mat4x4<f16>(-3.468e-02, -1.226e-02, -3.942e-02, 9.083e-03, -1.723e-02, -8.766e-03, 8.420e-02, 5.077e-02, 4.776e-02, 3.246e-02, -3.141e-02, 4.363e-03, -8.227e-02, 5.292e-02, 7.565e-02, -9.634e-03) * s0_0_0;
@@ -8248,24 +8328,24 @@ fn computeMain(
   r5 += mat4x4<f16>(5.586e-02, -4.461e-02, -8.805e-02, -8.734e-02, 7.233e-02, 2.410e-01, 1.863e-03, -7.736e-02, 3.395e-02, -3.999e-03, 8.845e-03, -4.998e-01, 2.900e-03, -2.814e-01, -2.922e-01, -4.340e-01) * s1_2_2;
   r6 += mat4x4<f16>(-2.938e-01, -2.153e-01, -5.698e-01, -4.603e-02, 3.530e-02, -1.982e-01, 8.216e-02, 2.880e-02, 9.683e-02, -4.212e-01, -6.201e-02, -4.193e-03, 1.331e-01, -2.366e-01, 8.063e-02, 4.665e-02) * s1_2_2;
   r7 += mat4x4<f16>(-5.918e-02, -1.326e-01, -8.913e-02, -3.463e-01, -2.709e-02, -2.201e-01, 1.502e-01, -4.470e-01, 3.854e-03, 1.779e-03, -8.625e-02, -9.164e-02, 1.954e-02, -1.044e-01, -1.083e-01, -4.813e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(-3.814e-01, -7.442e-02, -1.414e-01, 1.173e-01, -6.043e-03, 4.331e-02, 2.752e-02, 3.930e-02, 3.236e-02, -5.929e-03, 2.653e-02, -9.522e-02, -1.567e-01, 8.325e-03, 5.131e-01, -5.583e-02) * s0_0_0;
   r1 += mat4x4<f16>(1.092e-01, -8.917e-02, -4.907e-02, -5.950e-02, 9.415e-02, -4.627e-02, -2.320e-02, -3.554e-02, -2.124e-02, 3.772e-02, -2.091e-03, 2.240e-02, -2.239e-01, -3.983e-02, -2.178e-02, -3.607e-02) * s0_0_0;
   r2 += mat4x4<f16>(3.867e-02, 9.604e-02, -2.125e-02, 6.763e-02, -9.149e-02, -1.270e-02, 4.009e-02, 1.649e-02, -5.709e-02, 4.750e-02, 1.212e-03, 2.224e-02, -9.355e-02, 4.884e-02, -1.119e-01, 3.155e-02) * s0_0_0;
@@ -8410,24 +8490,24 @@ fn computeMain(
   r5 += mat4x4<f16>(2.982e-02, -1.482e-01, -1.145e-02, 1.813e-01, -2.003e-02, -1.173e-01, -4.451e-02, -4.327e-02, -2.772e-02, 1.576e-01, 6.946e-02, -3.110e-02, -3.039e-03, 1.974e-01, 4.157e-02, -2.216e-02) * s1_2_2;
   r6 += mat4x4<f16>(2.435e-02, -1.071e-01, -9.149e-02, -3.700e-02, -1.001e-02, -3.113e-01, -2.252e-01, 1.924e-02, 1.213e-02, 1.276e-01, 2.275e-01, -6.065e-02, 5.408e-02, -1.780e-01, 1.670e-01, -6.077e-02) * s1_2_2;
   r7 += mat4x4<f16>(4.172e-02, -5.717e-02, -1.684e-01, 5.657e-02, 9.729e-02, -5.990e-02, 4.561e-01, 1.991e-02, -1.398e-02, 8.235e-02, -2.135e-01, 1.733e-01, -6.056e-04, -8.284e-02, -3.397e-01, -7.871e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(-1.760e-01, -5.962e-02, -3.825e-02, 1.092e-02, -9.820e-02, 1.334e-02, -4.450e-02, 5.944e-02, 6.550e-02, 4.239e-02, 5.514e-02, 2.070e-02, -3.111e-01, 5.429e-02, -2.731e-02, -6.981e-02) * s0_0_0;
   r1 += mat4x4<f16>(-2.877e-02, -2.495e-02, 1.552e-02, 6.555e-03, 1.209e-01, 2.131e-02, 3.772e-02, -9.832e-03, -1.050e-01, -9.043e-02, 5.550e-02, -1.018e-02, -1.587e-01, 6.529e-02, 1.642e-03, 6.779e-02) * s0_0_0;
   r2 += mat4x4<f16>(2.275e-02, -2.254e-02, -5.846e-02, 2.119e-02, -8.226e-03, 5.439e-02, 6.852e-03, -3.228e-02, -2.601e-02, -1.463e-01, -3.010e-02, -5.915e-02, 2.300e-03, -1.062e-01, 6.424e-02, 2.386e-03) * s0_0_0;
@@ -8572,24 +8652,24 @@ fn computeMain(
   r5 += mat4x4<f16>(3.680e-02, -7.863e-03, -2.817e-02, -1.940e-02, -2.190e-02, -4.805e-02, 2.926e-03, -3.394e-01, -1.140e-01, -7.875e-02, -5.326e-02, 7.287e-02, -1.102e-01, 2.343e-01, 1.536e-01, -2.100e-01) * s1_2_2;
   r6 += mat4x4<f16>(1.112e-01, 2.514e-01, -7.575e-02, -4.393e-02, -1.356e-01, -2.198e-01, -2.419e-01, -6.653e-02, 1.685e-01, -4.156e-01, -2.132e-01, -6.134e-02, -1.650e-02, -1.420e-01, 1.007e-01, 8.675e-02) * s1_2_2;
   r7 += mat4x4<f16>(-3.057e-02, 4.803e-02, 7.825e-02, 1.051e-01, 5.579e-02, -2.419e-02, -3.768e-03, -3.369e-01, -1.157e-01, -1.082e-01, -2.864e-01, 1.443e-01, 1.802e-01, -3.560e-01, -2.657e-01, -2.704e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv5_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(8.269e-03, -1.315e-02, 1.551e-01, 7.513e-02, -1.684e-01, -4.370e-02, -6.910e-02, 6.780e-02, -7.985e-02, 2.009e-02, -7.971e-02, -4.051e-02, -1.339e-02, 2.674e-02, 2.387e-01, -1.592e-02) * s0_0_0;
   r1 += mat4x4<f16>(1.313e-01, 3.587e-02, -2.156e-02, 1.729e-02, 1.887e-02, 1.633e-02, -8.548e-02, -5.661e-02, -5.167e-02, 3.979e-02, 5.074e-02, 3.583e-02, 7.037e-02, 1.337e-02, -5.619e-03, 2.233e-02) * s0_0_0;
   r2 += mat4x4<f16>(-1.564e-01, -4.942e-03, 2.063e-02, 7.522e-04, -6.912e-02, 4.696e-02, 4.462e-02, 5.090e-02, -8.678e-02, -9.088e-02, -7.737e-03, 2.129e-03, -3.288e-02, 2.492e-02, 4.703e-02, -1.074e-02) * s0_0_0;
@@ -8776,11 +8856,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv6_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv6)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv6, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -8795,10 +8871,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv6, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -8835,24 +8923,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(1.333e-02, -1.578e-02, 1.725e-02, 1.703e-02, 2.332e-02, -1.532e-02, 1.362e-02, 3.506e-02, 6.042e-02, -3.746e-02, 4.792e-02, -4.913e-03, -3.128e-02, -3.695e-02, 1.558e-02, -1.149e-01) * s0_0_0;
   r1 += mat4x4<f16>(4.170e-02, -1.713e-03, 4.592e-02, -9.423e-03, 6.746e-02, 4.196e-02, -1.592e-01, -5.100e-02, 1.003e-01, 7.184e-02, -3.080e-02, -8.603e-02, 5.450e-02, -1.327e-02, 5.393e-02, -2.183e-02) * s0_0_0;
   r2 += mat4x4<f16>(-3.883e-02, 2.736e-02, 4.570e-02, -2.186e-02, 6.391e-03, 3.732e-02, -3.290e-02, 8.478e-02, -2.287e-02, -2.151e-02, 8.355e-02, -5.869e-02, -7.026e-03, 1.548e-02, 8.638e-02, 2.543e-02) * s0_0_0;
@@ -8997,24 +9085,24 @@ fn computeMain(
   r5 += mat4x4<f16>(2.923e-02, -1.868e-03, 1.210e-02, -4.536e-02, -9.864e-02, -1.362e-02, -7.378e-02, 3.507e-02, -1.997e-01, 3.551e-03, -4.112e-02, -2.642e-02, 5.004e-02, 3.461e-02, -4.000e-02, -1.017e-01) * s1_2_2;
   r6 += mat4x4<f16>(7.339e-02, -1.616e-01, 1.223e-01, 8.642e-02, -7.436e-03, 1.319e-01, 3.108e-03, 9.281e-02, -1.236e-02, 4.530e-02, -6.654e-02, 4.236e-02, 2.945e-02, 1.053e-01, -5.195e-02, -5.522e-03) * s1_2_2;
   r7 += mat4x4<f16>(-4.201e-02, 2.184e-01, 3.444e-02, -3.300e-03, 5.073e-02, 1.307e-01, -4.552e-03, 7.993e-03, -4.620e-04, 1.569e-01, 6.115e-02, 6.185e-03, 7.008e-02, -1.675e-01, 6.616e-02, 3.806e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(3.892e-02, 1.255e-02, 1.291e-01, 1.047e-01, 2.806e-02, 3.894e-03, 1.513e-02, -4.602e-02, 2.106e-02, -1.318e-02, -3.187e-02, 2.664e-02, 3.490e-02, -2.347e-02, 2.889e-02, 1.058e-02) * s0_0_0;
   r1 += mat4x4<f16>(-1.622e-02, -5.626e-02, -1.274e-01, -2.711e-02, 1.408e-02, 2.237e-02, -8.432e-03, 8.130e-04, -1.063e-02, -3.753e-02, 2.275e-03, 1.005e-01, 9.458e-03, 1.040e-02, 7.348e-02, -5.735e-02) * s0_0_0;
   r2 += mat4x4<f16>(4.589e-02, -2.505e-02, 5.118e-02, -2.411e-02, -2.619e-02, -5.150e-02, -1.020e-02, -3.991e-02, -7.653e-02, 4.398e-03, 2.693e-02, 3.251e-03, 5.142e-02, 1.912e-02, 7.730e-02, -2.761e-02) * s0_0_0;
@@ -9159,24 +9247,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-8.532e-02, 2.783e-02, -8.054e-02, -3.590e-02, 1.313e-01, -3.034e-02, -1.668e-02, 3.029e-02, 2.216e-02, -6.800e-02, -2.201e-01, 2.647e-02, -6.706e-01, 2.479e-02, -7.397e-02, -7.164e-02) * s1_2_2;
   r6 += mat4x4<f16>(7.110e-02, 3.919e-02, 3.112e-02, -1.053e-01, -1.126e-01, 8.691e-02, -1.459e-02, 3.615e-02, 4.021e-02, 8.362e-02, -3.603e-02, -6.656e-03, -2.487e-02, 3.203e-02, -1.703e-02, -9.204e-02) * s1_2_2;
   r7 += mat4x4<f16>(-2.756e-03, -2.658e-02, -9.948e-02, -2.160e-02, 4.338e-02, 2.898e-02, -5.097e-02, -3.350e-02, 7.100e-02, -7.261e-02, 7.467e-02, -1.779e-02, 1.111e-01, -2.485e-01, 3.788e-02, -5.391e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(2.330e-02, -9.774e-02, -1.369e-02, -8.325e-02, -3.208e-02, -3.951e-02, -4.360e-02, -9.668e-02, -4.407e-02, 6.292e-02, -1.462e-02, -1.829e-02, 5.537e-02, 3.392e-02, 1.381e-01, 2.434e-02) * s0_0_0;
   r1 += mat4x4<f16>(-6.459e-02, -1.013e-01, -4.445e-02, 6.876e-02, -5.392e-02, -2.296e-02, 4.413e-02, -8.777e-02, -7.672e-02, 6.624e-02, 8.963e-02, -1.999e-02, 3.776e-04, 1.122e-01, 1.849e-02, -5.939e-02) * s0_0_0;
   r2 += mat4x4<f16>(-2.936e-02, 9.329e-02, 1.604e-02, -8.653e-02, 9.716e-03, -2.036e-02, -7.834e-02, -2.478e-02, 1.548e-02, 1.775e-02, 5.819e-02, 1.204e-01, -3.322e-02, 1.549e-02, 9.953e-02, 5.009e-02) * s0_0_0;
@@ -9321,24 +9409,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-2.973e-01, -1.000e+00, -4.627e-01, -1.081e-01, -9.143e-02, 6.852e-04, -8.295e-02, 2.828e-02, -2.244e-01, 7.164e-02, -1.036e-01, 5.018e-02, 1.140e-01, 7.409e-03, 4.246e-02, -8.028e-03) * s1_2_2;
   r6 += mat4x4<f16>(8.458e-01, 6.663e-01, -7.101e-01, 1.122e-01, 8.214e-02, 1.691e-01, 1.050e-01, -1.781e-01, -3.647e-01, 4.750e-02, 1.546e-01, -1.322e-01, 7.116e-02, 6.610e-02, 7.581e-02, -3.535e-02) * s1_2_2;
   r7 += mat4x4<f16>(-2.694e-01, 1.043e-01, 2.599e-01, 1.931e-01, -3.288e-02, -6.524e-03, -3.615e-03, 1.137e-02, -5.560e-02, 5.792e-02, -6.435e-02, 8.667e-03, 1.549e-02, 9.082e-02, 3.222e-02, -7.875e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv6_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(6.468e-02, 1.406e-01, -4.350e-02, -2.300e-02, -4.723e-03, 7.313e-02, 8.395e-02, 2.350e-01, -1.144e-02, 4.198e-02, 1.645e-01, 1.052e-01, 6.136e-03, 1.573e-01, -8.386e-03, -6.182e-02) * s0_0_0;
   r1 += mat4x4<f16>(6.992e-03, 1.130e-02, -3.292e-02, 9.221e-02, 7.007e-02, -6.514e-02, -1.518e-02, 8.933e-02, 9.417e-02, 4.791e-02, -3.974e-02, -7.253e-02, 1.456e-02, 1.906e-02, -5.158e-02, 9.770e-03) * s0_0_0;
   r2 += mat4x4<f16>(-2.004e-02, 6.683e-02, 3.919e-02, 2.014e-02, 1.114e-01, -5.548e-02, -1.000e+00, 9.977e-03, -6.406e-02, 8.997e-04, 3.362e-02, -1.751e-03, 4.668e-03, -2.814e-02, 4.065e-02, -3.018e-02) * s0_0_0;
@@ -9525,11 +9613,7 @@ fn luma709(color: vec3f) -> f32 {
 
 @group(0) @binding(1) var tex_LUMA: texture_2d<f32>;
 
-fn sample_conv7_vec4(pos: vec2u, offset: vec2i, lane: vec2i, packedScale: vec2i) -> vec4f {
-  let logicalSize = vec2i(textureDimensions(tex_conv7)) / packedScale;
-  let sourceCoord = clamp(vec2i(pos) + offset, vec2i(0, 0), logicalSize - vec2i(1, 1));
-  return textureLoad(tex_conv7, sourceCoord * packedScale + lane, 0);
-}
+var<workgroup> tile: array<vec4h, 800>;
 
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var out_tex: texture_storage_2d<rgba16float, write>;
@@ -9544,10 +9628,22 @@ fn computeMain(
 ) {
   let sourceSize = textureDimensions(tex_LUMA);
 
+  // Each packed input lane occupies 100 entries: an 8×8 tile plus its one-pixel halo.
+  let tileOrigin = vec2i(pixel.xy - localId.xy) - vec2i(1);
+  for (var i = localId.y * WG_X + localId.x; i < 800u; i += WG_X * WG_Y) {
+    let lane = i / 100u;
+    let pos = i % 100u;
+    let coord = clamp(tileOrigin + vec2i(vec2u(pos % 10u, pos / 10u)), vec2i(0), vec2i(sourceSize) - 1);
+    let packedCoord = coord * vec2i(4, 2) + vec2i(vec2u(lane % 4u, lane / 4u));
+    tile[i] = vec4h(textureLoad(tex_conv7, packedCoord, 0));
+  }
+  workgroupBarrier();
+
   if (pixel.x >= sourceSize.x || pixel.y >= sourceSize.y) {
     return;
   }
 
+  let tileBase = localId.y * 10u + localId.x;
   let outBase = vec2i(pixel.xy) * vec2i(4, 2);
 
   var s0_0_0: vec4h;
@@ -9584,24 +9680,24 @@ fn computeMain(
   r5 = vec4h(0.0);
   r6 = vec4h(0.0);
   r7 = vec4h(0.0);
-  s0_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 0u];
+  s0_0_1 = tile[tileBase + 1u];
+  s0_0_2 = tile[tileBase + 2u];
+  s0_1_0 = tile[tileBase + 10u];
+  s0_1_1 = tile[tileBase + 11u];
+  s0_1_2 = tile[tileBase + 12u];
+  s0_2_0 = tile[tileBase + 20u];
+  s0_2_1 = tile[tileBase + 21u];
+  s0_2_2 = tile[tileBase + 22u];
+  s1_0_0 = tile[tileBase + 100u];
+  s1_0_1 = tile[tileBase + 101u];
+  s1_0_2 = tile[tileBase + 102u];
+  s1_1_0 = tile[tileBase + 110u];
+  s1_1_1 = tile[tileBase + 111u];
+  s1_1_2 = tile[tileBase + 112u];
+  s1_2_0 = tile[tileBase + 120u];
+  s1_2_1 = tile[tileBase + 121u];
+  s1_2_2 = tile[tileBase + 122u];
   r0 += mat4x4<f16>(6.188e-02, 5.155e-02, -5.323e-02, 8.687e-03, -5.975e-03, -3.766e-02, 7.322e-03, -1.302e-02, 4.286e-02, -2.140e-02, -7.348e-02, 3.054e-02, 2.180e-02, 9.849e-02, -3.102e-03, -1.475e-02) * s0_0_0;
   r1 += mat4x4<f16>(3.355e-03, 1.881e-02, -3.455e-02, 1.357e-03, -3.403e-03, -2.188e-02, -1.382e-02, -1.534e-02, -1.090e-02, 6.377e-02, 1.375e-02, 2.883e-02, 2.261e-02, 1.390e-01, -8.519e-03, 4.220e-02) * s0_0_0;
   r2 += mat4x4<f16>(8.367e-03, -7.867e-02, 8.959e-03, -1.786e-02, -8.806e-03, -5.720e-02, -1.832e-02, 6.359e-03, -1.925e-02, -5.271e-02, -1.209e-02, 2.415e-03, 6.136e-03, -1.795e-01, -2.350e-02, 1.028e-02) * s0_0_0;
@@ -9746,24 +9842,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-3.323e-02, -9.627e-03, 1.353e-02, -1.505e-02, -8.201e-03, 2.052e-02, -8.978e-03, 2.883e-02, -7.997e-02, -3.079e-02, 5.797e-03, -8.685e-03, 8.864e-03, -1.532e-02, 8.226e-05, 1.493e-02) * s1_2_2;
   r6 += mat4x4<f16>(3.636e-03, -1.909e-02, 1.436e-02, -1.213e-01, 1.039e-02, -1.183e-02, -3.149e-02, -9.106e-02, 7.108e-04, -4.508e-03, -9.843e-03, 4.263e-02, -2.931e-02, -8.019e-03, -3.903e-02, 5.868e-02) * s1_2_2;
   r7 += mat4x4<f16>(-1.891e-02, -4.274e-03, 5.371e-03, -2.923e-02, -4.437e-02, 1.430e-03, 1.812e-02, -4.841e-02, -1.494e-02, 4.740e-03, 8.855e-05, -1.496e-02, 1.120e-03, -3.039e-02, -1.106e-02, 2.657e-04) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(0, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(0, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(1, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(1, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 400u];
+  s0_0_1 = tile[tileBase + 401u];
+  s0_0_2 = tile[tileBase + 402u];
+  s0_1_0 = tile[tileBase + 410u];
+  s0_1_1 = tile[tileBase + 411u];
+  s0_1_2 = tile[tileBase + 412u];
+  s0_2_0 = tile[tileBase + 420u];
+  s0_2_1 = tile[tileBase + 421u];
+  s0_2_2 = tile[tileBase + 422u];
+  s1_0_0 = tile[tileBase + 500u];
+  s1_0_1 = tile[tileBase + 501u];
+  s1_0_2 = tile[tileBase + 502u];
+  s1_1_0 = tile[tileBase + 510u];
+  s1_1_1 = tile[tileBase + 511u];
+  s1_1_2 = tile[tileBase + 512u];
+  s1_2_0 = tile[tileBase + 520u];
+  s1_2_1 = tile[tileBase + 521u];
+  s1_2_2 = tile[tileBase + 522u];
   r0 += mat4x4<f16>(2.325e-02, 3.727e-03, 4.094e-03, -6.791e-02, -1.318e-03, -8.659e-02, -2.114e-01, 1.645e-02, 2.975e-02, 1.008e-01, -2.466e-02, 9.955e-03, -2.803e-03, -8.293e-02, -1.844e-03, 1.008e-02) * s0_0_0;
   r1 += mat4x4<f16>(7.501e-03, -1.431e-01, 4.224e-03, 1.121e-02, 4.942e-03, 9.254e-03, -9.019e-03, -2.546e-02, 2.031e-02, 7.388e-02, 2.312e-02, 1.911e-02, 1.677e-03, 3.555e-02, -7.692e-03, 1.537e-02) * s0_0_0;
   r2 += mat4x4<f16>(2.385e-02, 1.023e-01, 3.363e-02, -7.127e-02, -6.457e-03, 1.802e-02, -5.442e-02, 4.479e-02, 2.672e-02, 7.007e-02, 1.498e-02, 4.179e-02, -3.345e-02, -9.510e-02, -1.013e-02, -2.893e-02) * s0_0_0;
@@ -9908,24 +10004,24 @@ fn computeMain(
   r5 += mat4x4<f16>(-4.168e-03, -1.011e-02, -1.689e-02, -4.274e-02, -9.873e-03, -2.445e-02, 1.132e-02, -2.668e-02, -9.171e-02, 2.204e-02, -9.722e-04, 1.487e-02, -1.300e-02, -2.809e-02, 2.151e-02, 5.138e-02) * s1_2_2;
   r6 += mat4x4<f16>(4.642e-02, 8.491e-03, -3.656e-02, -2.049e-02, -2.008e-02, 1.816e-02, -4.351e-03, 8.251e-03, 1.572e-01, -4.505e-02, -5.101e-03, -6.225e-03, -6.172e-02, -1.614e-02, 9.621e-03, 3.010e-02) * s1_2_2;
   r7 += mat4x4<f16>(-2.067e-02, -2.418e-02, 1.089e-02, -4.141e-02, 9.051e-03, -3.721e-03, -1.685e-02, 1.920e-02, -2.980e-02, 7.553e-03, 5.997e-03, -1.510e-02, 2.025e-02, 2.535e-02, -6.310e-03, 6.038e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 0), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 0), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 0), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 0), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 200u];
+  s0_0_1 = tile[tileBase + 201u];
+  s0_0_2 = tile[tileBase + 202u];
+  s0_1_0 = tile[tileBase + 210u];
+  s0_1_1 = tile[tileBase + 211u];
+  s0_1_2 = tile[tileBase + 212u];
+  s0_2_0 = tile[tileBase + 220u];
+  s0_2_1 = tile[tileBase + 221u];
+  s0_2_2 = tile[tileBase + 222u];
+  s1_0_0 = tile[tileBase + 300u];
+  s1_0_1 = tile[tileBase + 301u];
+  s1_0_2 = tile[tileBase + 302u];
+  s1_1_0 = tile[tileBase + 310u];
+  s1_1_1 = tile[tileBase + 311u];
+  s1_1_2 = tile[tileBase + 312u];
+  s1_2_0 = tile[tileBase + 320u];
+  s1_2_1 = tile[tileBase + 321u];
+  s1_2_2 = tile[tileBase + 322u];
   r0 += mat4x4<f16>(4.709e-02, 5.539e-02, -1.215e-01, -3.198e-02, -6.786e-02, 8.032e-02, 7.732e-02, 3.984e-02, 8.146e-02, -3.632e-02, -1.398e-01, -9.850e-02, -6.666e-02, -4.279e-02, 3.967e-02, 3.826e-02) * s0_0_0;
   r1 += mat4x4<f16>(2.472e-02, -8.401e-02, 3.834e-02, 4.710e-02, -3.142e-03, -4.788e-02, 1.776e-02, 5.219e-02, -3.442e-02, -7.684e-02, 8.400e-04, 1.751e-02, -1.818e-02, -7.209e-02, -1.877e-02, 2.607e-02) * s0_0_0;
   r2 += mat4x4<f16>(2.610e-02, -2.583e-01, -2.047e-02, 1.860e-02, -5.239e-02, 2.066e-01, 2.876e-02, -1.888e-02, 1.221e-03, -1.488e-01, -2.480e-02, -4.143e-03, -1.850e-02, -5.130e-02, -3.406e-02, 3.680e-02) * s0_0_0;
@@ -10070,24 +10166,24 @@ fn computeMain(
   r5 += mat4x4<f16>(3.056e-02, 4.400e-04, 8.416e-03, 9.868e-04, 3.223e-02, 3.850e-02, 1.888e-02, 6.790e-02, 2.440e-04, -1.044e-02, -1.011e-03, 2.977e-02, -1.186e-02, -4.316e-02, 8.767e-03, 2.877e-03) * s1_2_2;
   r6 += mat4x4<f16>(8.764e-03, 2.856e-02, -9.889e-03, -9.860e-02, 1.301e-01, -7.381e-02, 5.114e-03, -1.698e-01, 6.894e-02, 7.376e-03, -9.575e-04, -6.395e-02, -3.536e-02, 1.585e-02, 1.077e-02, 6.164e-02) * s1_2_2;
   r7 += mat4x4<f16>(-1.338e-02, 1.326e-02, -1.061e-02, -6.719e-03, 7.560e-02, 4.896e-02, -8.224e-02, -1.837e-02, -1.507e-02, -1.445e-02, 3.630e-03, -6.306e-03, 3.317e-02, -5.136e-03, -1.155e-02, 3.725e-02) * s1_2_2;
-  s0_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(2, 1), vec2i(4, 2)));
-  s0_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(2, 1), vec2i(4, 2)));
-  s1_0_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_0_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, -1), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_1_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 0), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_0 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(-1, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_1 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(0, 1), vec2i(3, 1), vec2i(4, 2)));
-  s1_2_2 = vec4h(sample_conv7_vec4(pixel.xy, vec2i(1, 1), vec2i(3, 1), vec2i(4, 2)));
+  s0_0_0 = tile[tileBase + 600u];
+  s0_0_1 = tile[tileBase + 601u];
+  s0_0_2 = tile[tileBase + 602u];
+  s0_1_0 = tile[tileBase + 610u];
+  s0_1_1 = tile[tileBase + 611u];
+  s0_1_2 = tile[tileBase + 612u];
+  s0_2_0 = tile[tileBase + 620u];
+  s0_2_1 = tile[tileBase + 621u];
+  s0_2_2 = tile[tileBase + 622u];
+  s1_0_0 = tile[tileBase + 700u];
+  s1_0_1 = tile[tileBase + 701u];
+  s1_0_2 = tile[tileBase + 702u];
+  s1_1_0 = tile[tileBase + 710u];
+  s1_1_1 = tile[tileBase + 711u];
+  s1_1_2 = tile[tileBase + 712u];
+  s1_2_0 = tile[tileBase + 720u];
+  s1_2_1 = tile[tileBase + 721u];
+  s1_2_2 = tile[tileBase + 722u];
   r0 += mat4x4<f16>(-5.276e-02, -1.092e-02, 1.589e-02, -1.009e-02, -4.966e-02, -4.738e-02, 2.653e-02, 3.459e-02, 2.174e-02, 7.434e-02, 3.635e-02, 2.911e-02, 3.988e-02, 1.026e-01, -1.830e-02, 2.559e-02) * s0_0_0;
   r1 += mat4x4<f16>(-2.987e-02, -1.213e-01, 1.886e-02, -1.712e-02, 5.190e-02, -1.226e-02, -2.948e-02, 1.369e-02, -2.173e-02, -1.048e-01, -6.525e-02, -1.160e-01, 1.097e-02, -1.315e-01, -6.411e-03, -1.893e-02) * s0_0_0;
   r2 += mat4x4<f16>(-7.630e-03, 1.035e-01, -1.261e-02, 3.554e-03, -6.570e-02, 6.983e-02, -3.548e-02, -6.238e-03, 5.296e-02, -1.279e-01, -5.998e-02, 8.919e-03, 7.499e-02, -7.103e-02, -3.525e-03, -2.782e-02) * s0_0_0;
