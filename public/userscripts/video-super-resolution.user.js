@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.5.2
+// @version      0.6.0
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10586,7 +10586,7 @@ fn computeMain(
   }
 
   function allocateFrame(session, width, height) {
-    const { device, canvas, sampler, pipelines, scales } = session;
+    const { device, sampler, pipelines, scales } = session;
     const limit = device.limits.maxTextureDimension2D;
     if (scales.some(([x, y]) => width * x > limit || height * y > limit)) {
       throw new Error('此分辨率的 2× 超出设备纹理尺寸上限');
@@ -10594,8 +10594,6 @@ fn computeMain(
 
     session.textures.forEach(texture => texture.destroy());
     session.textures = [];
-    canvas.width = width * 2;
-    canvas.height = height * 2;
 
     const usage = GPUTextureUsage.TEXTURE_BINDING;
     const makeTexture = (w, h, flags) => {
@@ -10629,6 +10627,36 @@ fn computeMain(
     };
   }
 
+  function encodeFrame({ device, pipelines, frame }, input, targetView) {
+    const { width, height, source, groups, present } = frame;
+    device.queue.copyExternalImageToTexture({ source: input }, { texture: source }, [width, height]);
+    const encoder = device.createCommandEncoder();
+    for (const [index, pipeline] of pipelines.compute.entries()) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, groups[index]);
+      // The packed textures still dispatch one thread per source pixel.
+      pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
+      pass.end();
+    }
+    const output = encoder.beginRenderPass({
+      colorAttachments: [{ view: targetView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+    });
+    output.setPipeline(pipelines.render);
+    output.setBindGroup(0, present);
+    output.draw(3);
+    output.end();
+    return encoder;
+  }
+
+  async function requestCuNNyDevice() {
+    if (!navigator.gpu) throw new Error('当前浏览器的 WebGPU 接口不可用');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('WebGPU 找不到可用的 GPU');
+    if (!adapter.features.has('shader-f16')) throw new Error('此设备的 WebGPU 不支持 shader-f16');
+    return adapter.requestDevice({ requiredFeatures: ['shader-f16'] });
+  }
+
   const presets = [
     { id: 'off', title: 'Off', description: '原画播放' },
     {
@@ -10657,6 +10685,8 @@ fn computeMain(
   const menuHideDelay = 5000;
   const historyLength = 30;
   const minimumVideoWidth = 0.4;
+  const menuInset = 8;
+  const menuTopOffset = 36;
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
   const preferenceChanges = new Map();
@@ -10671,20 +10701,32 @@ fn computeMain(
       [hidden] { display: none !important; }
       button { font: inherit; color: inherit; cursor: pointer; }
       .menu-button {
-        display: grid; place-items: center; margin-left: auto; width: 36px; height: 36px;
+        display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
+        width: 28px; height: 28px; padding: 0; border-radius: 4px;
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
-        font: 20px system-ui; opacity: 0; pointer-events: none;
+        font: 16px/1 system-ui; opacity: 0; pointer-events: none;
       }
       :host([data-visible]) .menu-button, .menu-button:focus-visible {
         opacity: 1; pointer-events: auto;
       }
       .panel {
-        position: absolute; top: 40px; right: 0; box-sizing: border-box; width: 310px;
+        position: absolute; top: 32px; right: 0; box-sizing: border-box; width: 310px;
         max-width: calc(100vw - 16px); padding: 6px; border: 1px solid #48556a;
         background: #141b29; color: #f2f6ff;
         box-shadow: 0 6px 16px #0007; font: 12px/1.4 system-ui, sans-serif;
       }
       .panel h2 { margin: 0 0 4px; font: 600 12px/1.4 system-ui, sans-serif; }
+      .panel-header, .comparison-header, .comparison-tools, .column-header {
+        display: flex; align-items: center; gap: 6px;
+      }
+      .panel-header, .comparison-header, .column-header { justify-content: space-between; }
+      .panel-header { margin-bottom: 4px; }
+      .panel-header h2 { margin: 0; }
+      .action, .column-header select {
+        background: #222d40; border: 1px solid #45536a; border-radius: 4px;
+        padding: 3px 7px; font: inherit; color: inherit;
+      }
+      .action:disabled { opacity: .45; cursor: default; }
       .presets { display: flex; border: 1px solid #45536a; }
       .preset {
         flex: 1 1 0; min-width: 0; margin: 0; background: #222d40;
@@ -10708,6 +10750,36 @@ fn computeMain(
       .bar[data-drop="red"] { background: #fa827d; }
       .bar[data-gap] { background: #697689; }
       figcaption { margin-top: 4px; color: #bac7db; font-size: 11px; }
+      .comparison {
+        position: fixed; inset: 0; margin: auto;
+        box-sizing: border-box; width: min(1400px, calc(100% - 16px)); max-width: none;
+        height: min(820px, calc(100% - 16px)); max-height: none; padding: 10px;
+        background: #141b29; color: #f2f6ff; border: 1px solid #48556a; border-radius: 8px;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      .comparison[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+      .comparison::backdrop { background: #070b13bb; }
+      .comparison-header { flex-wrap: wrap; }
+      .comparison-header h2 { margin: 0; font-size: 15px; }
+      .comparison-tools { flex-wrap: wrap; }
+      .comparison-tools output { min-width: 4ch; text-align: center; }
+      .comparison-grid {
+        display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
+      }
+      .comparison-column {
+        min-width: 0; min-height: 0; display: grid; grid-template-rows: 30px minmax(0, 1fr);
+        border: 1px solid #38465c; background: #090e18;
+      }
+      .column-header { min-width: 0; padding: 0 3px; background: #182131; }
+      .column-header select { min-width: 0; width: 100%; padding-inline: 2px; }
+      .column-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .comparison-view { position: relative; overflow: hidden; touch-action: none; cursor: grab; }
+      .comparison-view:active { cursor: grabbing; }
+      .comparison-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .comparison-status {
+        position: absolute; inset: 0; display: grid; place-items: center; margin: 0;
+        padding: 6px; pointer-events: none; text-align: center; overflow-wrap: anywhere;
+      }
   `);
 
   function element(parent, tag, className, text) {
@@ -10718,6 +10790,292 @@ fn computeMain(
     return node;
   }
 
+  function captureFrame(video) {
+    const frame = document.createElement('canvas');
+    frame.width = video.videoWidth;
+    frame.height = video.videoHeight;
+    const context = frame.getContext('2d');
+    context.drawImage(video, 0, 0);
+    // A tainted canvas can display the frame but cannot upload it to WebGPU.
+    context.getImageData(0, 0, 1, 1);
+    return frame;
+  }
+
+  async function enhanceSnapshot(device, input, preset) {
+    const outputFormat = 'rgba8unorm';
+    const session = {
+      device, textures: [], scales: preset.scales,
+      sampler: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
+      pipelines: await createPipelines(device, outputFormat, preset.shaders),
+    };
+    const width = input.width * 2;
+    const height = input.height * 2;
+    const rowBytes = width * 4;
+    // WebGPU texture-to-buffer copies require 256-byte row alignment.
+    const bytesPerRow = Math.ceil(rowBytes / 256) * 256;
+    const bufferSize = bytesPerRow * height;
+    if (bufferSize > device.limits.maxBufferSize) throw new Error('此分辨率超出设备读回上限');
+    let target;
+    let readback;
+    try {
+      device.pushErrorScope('validation');
+      try {
+        allocateFrame(session, input.width, input.height);
+        target = device.createTexture({
+          size: [width, height], format: outputFormat,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+        readback = device.createBuffer({ size: bufferSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const encoder = encodeFrame(session, input, target.createView());
+        encoder.copyTextureToBuffer({ texture: target }, { buffer: readback, bytesPerRow }, [width, height]);
+        device.queue.submit([encoder.finish()]);
+      } finally {
+        const error = await device.popErrorScope();
+        if (error) throw new Error(error.message);
+      }
+      await readback.mapAsync(GPUMapMode.READ);
+      const bytes = new Uint8Array(readback.getMappedRange());
+      const output = document.createElement('canvas');
+      output.width = width;
+      output.height = height;
+      const context = output.getContext('2d');
+      const pixels = context.createImageData(width, height);
+      for (let y = 0; y < height; y++) {
+        const start = y * bytesPerRow;
+        pixels.data.set(bytes.subarray(start, start + rowBytes), y * rowBytes);
+      }
+      context.putImageData(pixels, 0, 0);
+      return output;
+    } finally {
+      readback?.destroy();
+      target?.destroy();
+      session.textures.forEach(texture => texture.destroy());
+    }
+  }
+
+  function comparisonButton(parent, text, label) {
+    const button = element(parent, 'button', 'action', text);
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    return button;
+  }
+
+  function openComparison(state) {
+    const { controls, video } = state;
+    if (controls.closeComparison) return;
+    let original;
+    try {
+      original = captureFrame(video);
+    } catch (error) {
+      controls.comparisonError = error.name === 'SecurityError' ? '浏览器禁止读取此视频的画面。' : '无法截取当前画面。';
+      updateControls(state);
+      return;
+    }
+    controls.comparisonError = '';
+    updateControls(state);
+
+    const dialog = element(controls.host.shadowRoot, 'dialog', 'comparison');
+    const header = element(dialog, 'header', 'comparison-header');
+    const heading = element(header, 'h2', '', '视频超分对比');
+    heading.id = 'cunny-comparison-heading';
+    dialog.setAttribute('aria-labelledby', heading.id);
+    const tools = element(header, 'div', 'comparison-tools');
+    const zoomOut = comparisonButton(tools, '−', '缩小画面');
+    const zoomLabel = element(tools, 'output');
+    const zoomIn = comparisonButton(tools, '+', '放大画面');
+    const reset = comparisonButton(tools, '重置', '重置缩放和平移');
+    const add = comparisonButton(tools, '+ 添加栏', '添加预设对比栏');
+    const close = comparisonButton(tools, '×', '关闭对比');
+    close.autofocus = true;
+    const grid = element(dialog, 'div', 'comparison-grid');
+    const columns = [];
+    const models = presets.slice(1);
+    let zoom = 1;
+    let centerX = 0.5;
+    let centerY = 0.5;
+    let closed = false;
+    let devicePromise;
+    let pending = Promise.resolve();
+
+    function getDevice() {
+      devicePromise ??= requestCuNNyDevice().catch(error => {
+        devicePromise = undefined;
+        throw error;
+      });
+      return devicePromise;
+    }
+
+    function fit(view) {
+      return Math.min(view.clientWidth / original.width, view.clientHeight / original.height);
+    }
+
+    function redraw() {
+      const view = columns[0].view;
+      const scale = fit(view) * zoom;
+      if (!scale) return;
+      const boundX = Math.min(0.5, view.clientWidth / (2 * original.width * scale));
+      const boundY = Math.min(0.5, view.clientHeight / (2 * original.height * scale));
+      centerX = Math.max(boundX, Math.min(1 - boundX, centerX));
+      centerY = Math.max(boundY, Math.min(1 - boundY, centerY));
+      const density = window.devicePixelRatio || 1;
+      for (const { view, canvas, context, image } of columns) {
+        const { clientWidth, clientHeight } = view;
+        if (!clientWidth || !clientHeight) continue;
+        const width = Math.max(1, Math.round(clientWidth * density));
+        const height = Math.max(1, Math.round(clientHeight * density));
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        context.resetTransform();
+        context.clearRect(0, 0, width, height);
+        if (!image) continue;
+        const scale = fit(view) * zoom;
+        const imageWidth = original.width * scale * width / clientWidth;
+        const imageHeight = original.height * scale * height / clientHeight;
+        context.imageSmoothingEnabled = false;
+        context.drawImage(image, width / 2 - centerX * imageWidth, height / 2 - centerY * imageHeight,
+          imageWidth, imageHeight);
+      }
+      zoomLabel.textContent = Math.round(zoom * 100) + '%';
+      zoomOut.disabled = zoom === 1;
+      zoomIn.disabled = zoom === 32;
+    }
+
+    function changeZoom(next, view = columns[0].view, x = 0, y = 0) {
+      next = Math.max(1, Math.min(32, next));
+      const scale = fit(view);
+      if (!scale || next === zoom) return;
+      const offset = (1 / zoom - 1 / next) / scale;
+      centerX += x * offset / original.width;
+      centerY += y * offset / original.height;
+      zoom = next;
+      redraw();
+    }
+
+    function bindView(view) {
+      let drag;
+      view.addEventListener('wheel', event => {
+        event.preventDefault();
+        const rect = view.getBoundingClientRect();
+        const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+        changeZoom(zoom * Math.exp(-event.deltaY * units / 500), view,
+          event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
+      }, { passive: false });
+      view.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        view.setPointerCapture(event.pointerId);
+        drag = { x: event.clientX, y: event.clientY };
+      });
+      view.addEventListener('pointermove', event => {
+        if (!drag || !view.hasPointerCapture(event.pointerId)) return;
+        const scale = fit(view) * zoom;
+        if (!scale) return;
+        centerX -= (event.clientX - drag.x) / (original.width * scale);
+        centerY -= (event.clientY - drag.y) / (original.height * scale);
+        drag = { x: event.clientX, y: event.clientY };
+        redraw();
+      });
+      view.addEventListener('lostpointercapture', () => { drag = undefined; });
+    }
+
+    function selectModel(column, preset) {
+      column.preset = preset;
+      column.image = undefined;
+      const request = ++column.request;
+      const isCurrent = () => !closed && request === column.request;
+      column.status.textContent = '正在生成对比画面…';
+      column.status.hidden = false;
+      redraw();
+      pending = pending.then(async () => {
+        if (!isCurrent()) return;
+        try {
+          const device = await getDevice();
+          if (!isCurrent()) return;
+          const image = await enhanceSnapshot(device, original, preset);
+          if (!isCurrent()) return;
+          column.image = image;
+          column.status.hidden = true;
+          redraw();
+        } catch (error) {
+          if (isCurrent()) column.status.textContent = error.message;
+        }
+      });
+    }
+
+    function updateColumnButtons() {
+      add.disabled = columns.length === 4;
+      for (const { remove } of columns) {
+        if (remove) remove.hidden = columns.length === 2;
+      }
+    }
+
+    function addColumn(preset) {
+      const pane = element(grid, 'section', 'comparison-column');
+      const heading = element(pane, 'header', 'column-header');
+      const view = element(pane, 'div', 'comparison-view');
+      const canvas = element(view, 'canvas');
+      const status = element(view, 'p', 'comparison-status');
+      status.setAttribute('role', 'status');
+      status.hidden = true;
+      const column = { view, canvas, context: canvas.getContext('2d'), status, request: 0 };
+      columns.push(column);
+      bindView(view);
+      if (preset) {
+        const select = element(heading, 'select');
+        select.setAttribute('aria-label', '对比预设');
+        for (const model of models) {
+          const option = element(select, 'option', '', model.title + ' · ' + model.description);
+          option.value = model.id;
+        }
+        select.value = preset.id;
+        select.addEventListener('change', () => selectModel(column, models.find(model => model.id === select.value)));
+        column.remove = comparisonButton(heading, '×', '移除此对比栏');
+        column.remove.addEventListener('click', () => {
+          column.request++;
+          columns.splice(columns.indexOf(column), 1);
+          pane.remove();
+          updateColumnButtons();
+          redraw();
+          add.focus();
+        });
+        selectModel(column, preset);
+      } else {
+        element(heading, 'strong', '', '原始画面');
+        column.image = original;
+      }
+      updateColumnButtons();
+    }
+
+    const resize = new ResizeObserver(redraw);
+    function dispose() {
+      if (closed) return;
+      closed = true;
+      resize.disconnect();
+      controls.closeComparison = undefined;
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      devicePromise?.then(device => device.destroy(), () => {});
+    }
+    controls.closeComparison = dispose;
+    dialog.addEventListener('close', dispose, { once: true });
+    close.addEventListener('click', dispose);
+    add.addEventListener('click', () => {
+      addColumn(models.find(model => !columns.some(column => column.preset === model)));
+    });
+    zoomOut.addEventListener('click', () => changeZoom(zoom / 1.5));
+    zoomIn.addEventListener('click', () => changeZoom(zoom * 1.5));
+    reset.addEventListener('click', () => {
+      zoom = 1;
+      centerX = centerY = 0.5;
+      redraw();
+    });
+    addColumn();
+    addColumn(state.preset.start ? state.preset : models[0]);
+    dialog.showModal();
+    resize.observe(grid);
+    redraw();
+  }
+
   function attachControls(state) {
     const host = document.createElement('div');
     host.dataset.cunnyControls = '';
@@ -10725,15 +11083,21 @@ fn computeMain(
     shadow.adoptedStyleSheets = [controlsStyles];
     const menu = element(shadow, 'button', 'menu-button', '☰');
     menu.type = 'button';
-    menu.setAttribute('aria-label', '超分设置');
+    menu.title = '视频超分';
+    menu.setAttribute('aria-label', '视频超分');
     menu.setAttribute('aria-expanded', 'false');
     menu.setAttribute('aria-controls', 'cunny-panel');
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
     panel.hidden = true;
-    const heading = element(panel, 'h2', '', 'Presets');
+    const header = element(panel, 'div', 'panel-header');
+    const heading = element(header, 'h2', '', 'Presets');
     heading.id = 'cunny-presets';
+    const compare = element(header, 'button', 'action', '对比');
+    compare.type = 'button';
+    compare.setAttribute('aria-haspopup', 'dialog');
+    compare.addEventListener('click', () => openComparison(state));
     const choices = element(panel, 'div', 'presets');
     choices.setAttribute('role', 'group');
     choices.setAttribute('aria-labelledby', heading.id);
@@ -10753,10 +11117,10 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 橙色和红色表示跳帧');
-    state.controls = { host, menu, panel, buttons, stream, status, bars };
+    state.controls = { host, menu, panel, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !panel.hidden) {
+      if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
         setPanelOpen(state, false);
         menu.focus();
         event.stopPropagation();
@@ -10769,6 +11133,7 @@ fn computeMain(
   function setPanelOpen(state, open) {
     const { menu, panel } = state.controls;
     panel.hidden = !open;
+    menu.textContent = open ? '×' : '☰';
     menu.setAttribute('aria-expanded', String(open));
     updateControlVisibility(state);
   }
@@ -10791,6 +11156,7 @@ fn computeMain(
   function updateControls(state) {
     if (!state.controls) return;
     const { video, preset, sourceFps, outputFps, output, controls } = state;
+    controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
     for (const [index, button] of controls.buttons.entries()) {
       button.disabled = !video.videoWidth;
       button.setAttribute('aria-pressed', String(presets[index] === preset));
@@ -10799,9 +11165,10 @@ fn computeMain(
     const source = video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : '—';
     const enhanced = output ? `${output.width}×${output.height} @ ${fps(outputFps)} fps` : '—';
     controls.stream.textContent = `${source} @ ${fps(sourceFps)} fps → ${preset.start ? enhanced : 'Off'}`;
-    controls.status.textContent = state.message || '';
-    controls.status.hidden = !state.message;
-    controls.status.toggleAttribute('data-error', state.failed);
+    const message = controls.comparisonError || state.message;
+    controls.status.textContent = message || '';
+    controls.status.hidden = !message;
+    controls.status.toggleAttribute('data-error', Boolean(controls.comparisonError || state.failed));
   }
 
   function addSample(state, average, budget, { source, skipped }, outputFps) {
@@ -10845,9 +11212,9 @@ fn computeMain(
 
   function syncLayout(state) {
     const { video, controls, session, rect } = state;
-    const inset = 8;
-    controls.host.style.top = `${Math.max(inset, rect.top + inset)}px`;
-    controls.host.style.right = `${Math.max(inset, innerWidth - rect.right + inset)}px`;
+    const top = Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - 28);
+    controls.host.style.top = `${Math.max(0, top)}px`;
+    controls.host.style.right = `${Math.max(menuInset, innerWidth - rect.right + menuInset)}px`;
     if (controls.host.parentNode !== video.parentNode) video.after(controls.host);
     if (!session?.canvas) return;
     const { canvas } = session;
@@ -10881,29 +11248,10 @@ fn computeMain(
         session.canvas.hidden = true;
         state.output = undefined;
         allocateFrame(session, width, height);
+        session.canvas.width = width * 2;
+        session.canvas.height = height * 2;
       }
-      const { source, groups, present } = session.frame;
-      device.queue.copyExternalImageToTexture({ source: video }, { texture: source }, [width, height]);
-
-      const encoder = device.createCommandEncoder();
-      for (const [index, pipeline] of pipelines.compute.entries()) {
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, groups[index]);
-        // The packed textures still dispatch one thread per source pixel.
-        pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
-        pass.end();
-      }
-      const output = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: context.getCurrentTexture().createView(),
-          loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
-        }],
-      });
-      output.setPipeline(pipelines.render);
-      output.setBindGroup(0, present);
-      output.draw(3);
-      output.end();
+      const encoder = encodeFrame(session, video, context.getCurrentTexture().createView());
       device.queue.submit([encoder.finish()]);
       session.busy = true;
       device.queue.onSubmittedWorkDone().then(() => {
@@ -10937,16 +11285,10 @@ fn computeMain(
     state.message = '正在启动 WebGPU…';
     updateControls(state);
     try {
-      if (!navigator.gpu || !video.requestVideoFrameCallback) {
+      if (!video.requestVideoFrameCallback) {
         throw new Error('当前浏览器的 WebGPU 视频接口不可用');
       }
-      const adapter = await navigator.gpu.requestAdapter();
-      if (state.session !== session) return;
-      if (!adapter) throw new Error('WebGPU 找不到可用的 GPU');
-      if (!adapter.features.has('shader-f16')) {
-        throw new Error('此设备的 WebGPU 不支持 shader-f16');
-      }
-      const device = await adapter.requestDevice({ requiredFeatures: ['shader-f16'] });
+      const device = await requestCuNNyDevice();
       if (state.session !== session) {
         device.destroy();
         return;
@@ -11084,6 +11426,7 @@ fn computeMain(
 
   function removeControls(state) {
     if (!state.controls) return;
+    state.controls.closeComparison?.();
     stopCuNNy(state);
     clearInterval(state.timer);
     clearTimeout(state.hideTimer);
@@ -11172,7 +11515,7 @@ fn computeMain(
   function overMenuCorner(state, event) {
     const right = Math.min(state.rect.right, innerWidth);
     const top = Math.max(state.rect.top, 0);
-    return overVideo(state, event) && event.clientX >= right - 76 && event.clientY <= top + 64;
+    return overVideo(state, event) && event.clientX >= right - 76 && event.clientY <= top + menuTopOffset + 40;
   }
 
   function handlePointer(event) {
