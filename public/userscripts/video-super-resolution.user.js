@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.1
+// @version      0.6.2
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10691,6 +10691,11 @@ fn computeMain(
     menu: 'M3 4h10 M3 8h10 M3 12h10',
     close: 'M4 4l8 8 M12 4l-8 8',
   };
+  const performanceLabels = {
+    green: '未跳帧',
+    orange: '有跳帧，输出至少 24 fps',
+    red: '有跳帧，输出低于 24 fps',
+  };
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
   const preferenceChanges = new Map();
@@ -10711,12 +10716,26 @@ fn computeMain(
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
         opacity: 0; pointer-events: none;
       }
-      :host([data-visible]) .menu-button, .menu-button:focus-visible {
+      :host([data-visible]) .menu-button, :host([data-active-preset]) .menu-button, .menu-button:focus-visible {
         opacity: 1; pointer-events: auto;
       }
+      :host([data-active-preset]) .menu-button, .menu-button[aria-expanded="true"] {
+        border-bottom-color: transparent;
+      }
+      .preset-indicator, .panel {
+        position: absolute; top: 100%; right: 0; box-sizing: border-box; border: 1px solid #48556a;
+      }
+      .preset-indicator {
+        display: grid; place-items: center; width: 100%; height: 28px;
+        background: #172031; color: #f2f6ff; font: 600 13px/1 system-ui, sans-serif;
+        box-shadow: inset 0 -2px var(--performance-color, transparent);
+      }
+      .menu-button[aria-expanded="true"] + .preset-indicator { display: none; }
+      .preset-indicator[data-performance="green"] { --performance-color: #3fb950; }
+      .preset-indicator[data-performance="orange"] { --performance-color: #efa653; }
+      .preset-indicator[data-performance="red"] { --performance-color: #fa827d; }
       .panel {
-        position: absolute; top: 32px; right: 0; box-sizing: border-box; width: 310px;
-        max-width: calc(100vw - 16px); padding: 6px; border: 1px solid #48556a;
+        width: 310px; max-width: calc(100vw - 16px); padding: 6px;
         background: #141b29; color: #f2f6ff;
         box-shadow: 0 6px 16px #0007; font: 12px/1.4 system-ui, sans-serif;
       }
@@ -11105,6 +11124,8 @@ fn computeMain(
     menuPath.setAttribute('d', menuIconPaths.menu);
     icon.append(menuPath);
     menu.append(icon);
+    const indicator = element(shadow, 'div', 'preset-indicator');
+    indicator.setAttribute('role', 'img');
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
@@ -11135,7 +11156,7 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 橙色和红色表示跳帧');
-    state.controls = { host, menu, menuPath, panel, compare, buttons, stream, status, bars };
+    state.controls = { host, menu, menuPath, indicator, panel, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11174,6 +11195,17 @@ fn computeMain(
   function updateControls(state) {
     if (!state.controls) return;
     const { video, preset, sourceFps, outputFps, output, controls } = state;
+    const active = Boolean(preset.start);
+    controls.host.toggleAttribute('data-active-preset', active);
+    controls.indicator.hidden = !active;
+    if (active) {
+      const color = state.failed ? 'red' : state.performanceColor;
+      const label = state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
+      controls.indicator.textContent = preset.title;
+      controls.indicator.dataset.performance = color ?? '';
+      controls.indicator.title = `预设 ${preset.title} · ${label}`;
+      controls.indicator.setAttribute('aria-label', controls.indicator.title);
+    }
     controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
     for (const [index, button] of controls.buttons.entries()) {
       button.disabled = !video.videoWidth;
@@ -11193,7 +11225,9 @@ fn computeMain(
     const { bars } = state.controls;
     const bar = document.createElement('span');
     bar.className = 'bar';
-    if (skipped > 0) bar.dataset.drop = outputFps >= 24 ? 'orange' : 'red';
+    const dropColor = skipped > 0 ? (outputFps >= 24 ? 'orange' : 'red') : undefined;
+    if (dropColor) bar.dataset.drop = dropColor;
+    state.performanceColor = dropColor ?? (average === undefined ? undefined : 'green');
     bar.toggleAttribute('data-gap', average === undefined && !skipped);
     bar.style.height = `${Math.min(100, Math.max(8, (average ?? budget) / budget * 50))}%`;
     const skippedPercent = (100 * skipped / source).toFixed(1);
@@ -11354,6 +11388,7 @@ fn computeMain(
     stopCuNNy(state);
     state.preset = preset;
     state.failed = false;
+    state.performanceColor = undefined;
     state.message = '';
     state.controls.bars.replaceChildren();
     state.controls.bars.setAttribute('aria-label', '暂无性能样本');
@@ -11422,6 +11457,7 @@ fn computeMain(
     const { video } = state;
     state.preset = presets[0];
     state.failed = false;
+    state.performanceColor = undefined;
     state.message = '';
     attachControls(state);
     resetSample(state);
@@ -11516,6 +11552,7 @@ fn computeMain(
         resetSample(state);
         if (name === 'emptied') {
           state.sourceFps = undefined;
+          state.performanceColor = undefined;
           stopCuNNy(state);
           updateControls(state);
         }
