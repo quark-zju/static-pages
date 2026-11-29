@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.4
+// @version      0.8.5
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -9,6 +9,8 @@
 // @match        http://*/*
 // @noframes
 // @inject-into  content
+// @grant        GM_info
+// @grant        GM.info
 // @grant        GM.getValue
 // @grant        GM.setValue
 // ==/UserScript==
@@ -10784,6 +10786,8 @@ fn computeMain(
       .panel-header, .comparison-header, .column-header { justify-content: space-between; }
       .panel-header { margin-bottom: 4px; }
       .panel-header h2 { margin: 0; }
+      .panel-title { display: flex; align-items: baseline; gap: 6px; }
+      .script-version { color: #bac7db; }
       .action, .column-header select {
         background: #222d40; border: 1px solid #45536a;
         padding: 3px 7px; font: inherit; color: inherit;
@@ -11212,8 +11216,12 @@ fn computeMain(
     panel.setAttribute('aria-label', '超分设置');
     panel.hidden = true;
     const header = element(panel, 'div', 'panel-header');
-    const heading = element(header, 'h2', '', 'Presets');
+    const panelTitle = element(header, 'div', 'panel-title');
+    const heading = element(panelTitle, 'h2', '', 'Presets');
     heading.id = 'cunny-presets';
+    const version = (typeof GM_info === 'undefined' ? undefined : GM_info?.script?.version) ??
+      (typeof GM === 'undefined' ? undefined : GM?.info?.script?.version);
+    if (version) element(panelTitle, 'span', 'script-version', `v${version}`);
     const compare = element(header, 'button', 'action', '对比');
     compare.type = 'button';
     compare.setAttribute('aria-haspopup', 'dialog');
