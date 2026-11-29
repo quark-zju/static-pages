@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.0
+// @version      0.10.1
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2542,6 +2542,75 @@
     `;
   }
 
+  function inlineConvolutionShader([inX, inY], [outX, outY], weights) {
+    const inputs = inX * inY;
+    const outputs = outX * outY;
+    const biasOffset = inputs * 9 * outputs * 16;
+    const mode = weights.getUint16((biasOffset + outputs * 4) * 2, true);
+
+    function literal(index) {
+      const bits = weights.getUint16(index * 2, true);
+      const exponent = (bits >> 10) & 31;
+      const fraction = bits & 1023;
+      const magnitude = exponent === 0 ? fraction * 2 ** -24 : (1024 + fraction) * 2 ** (exponent - 25);
+      const sign = bits & 0x8000 ? '-' : '';
+      // Six significant digits round back to the original f16 coefficient.
+      return `${sign}${magnitude.toExponential(5)}h`;
+    }
+
+    function coefficients(offset, count) {
+      return Array.from({ length: count }, (_, i) => literal(offset + i)).join(', ');
+    }
+
+    const lines = Array.from({ length: outputs }, (_, lane) => `var r${lane} = vec4h(0.0);`);
+    for (let group = 0; group < inputs; group++) {
+      // Preserve the accumulation order used in the packed model.
+      const lane = inX === 4 && inY === 2
+        ? (group & 1) | ((group & 2) << 1) | ((group & 4) >> 1) : group;
+      for (let tap = 0; tap < 9; tap++) {
+        const index = group * 9 + tap;
+        const x = tap % 3 - 1;
+        const y = Math.floor(tap / 3) - 1;
+        lines.push(`let value${index} = loadFeature(pixel, size, vec2i(${x}, ${y}),
+          vec2i(${lane % inX}, ${Math.floor(lane / inX)}));`);
+        for (let output = 0; output < outputs; output++) {
+          const matrix = coefficients((index * outputs + output) * 16, 16);
+          lines.push(`r${output} += mat4x4h(${matrix}) * value${index};`);
+        }
+      }
+    }
+
+    lines.push(`let outBase = pixel * vec2i(${outX}, ${outY});`);
+    for (let lane = 0; lane < outputs; lane++) {
+      let value = `r${lane} + vec4h(${coefficients(biasOffset + lane * 4, 4)})`;
+      if (mode === 0x4000) value = `clamp(${value}, vec4h(0.0), vec4h(1.0))`;
+      if (mode === 0x3c00) value = `max(${value}, vec4h(0.0))`;
+      lines.push(`textureStore(output, outBase + vec2i(${lane % outX}, ${Math.floor(lane / outX)}), vec4f(${value}));`);
+    }
+
+    // These unrolled passes benchmarked faster with direct texture loads.
+    return `
+      enable f16;
+
+      const inputScale = vec2i(${inX}, ${inY});
+      @group(0) @binding(0) var source: texture_2d<f32>;
+      @group(0) @binding(1) var output: texture_storage_2d<${format}, write>;
+
+      fn loadFeature(pixel: vec2i, size: vec2i, offset: vec2i, lane: vec2i) -> vec4h {
+        let coord = clamp(pixel + offset, vec2i(0), size - 1);
+        return vec4h(textureLoad(source, coord * inputScale + lane, 0));
+      }
+
+      @compute @workgroup_size(${workgroupSize}, ${workgroupSize})
+      fn computeMain(@builtin(global_invocation_id) id: vec3u) {
+        let pixel = vec2i(id.xy);
+        let size = vec2i(textureDimensions(source)) / inputScale;
+        if (any(pixel >= size)) { return; }
+        ${lines.join('\n        ')}
+      }
+    `;
+  }
+
   function cachedResource(cache, key, create) {
     if (!cache.has(key)) {
       cache.set(key, create().catch(error => {
@@ -2552,27 +2621,36 @@
     return cache.get(key);
   }
 
-  function getConvolution(gpu, inputScale, outputScale) {
-    const key = `${inputScale ?? 'luma'}:${outputScale}`;
-    return cachedResource(gpu.convolutions, key, () => gpu.device.createComputePipelineAsync({
-      label: `CuNNy ${key}`,
+  function createConvolution(device, label, inputScale, outputScale, inlineWeights) {
+    const code = inlineWeights ? inlineConvolutionShader(inputScale, outputScale, inlineWeights)
+      : convolutionShader(inputScale, outputScale);
+    return device.createComputePipelineAsync({
+      label: `CuNNy ${label}`,
       layout: 'auto',
       compute: {
-        module: gpu.device.createShaderModule({ code: convolutionShader(inputScale, outputScale) }),
+        module: device.createShaderModule({ code }),
         entryPoint: 'computeMain',
       },
-    }));
+    });
   }
 
-  function getModel(gpu, { id, model: { layers, weights } }) {
+  function getConvolution(gpu, inputScale, outputScale) {
+    const key = `${inputScale ?? 'luma'}:${outputScale}`;
+    return cachedResource(gpu.convolutions, key, () =>
+      createConvolution(gpu.device, key, inputScale, outputScale));
+  }
+
+  function getModel(gpu, { id, inlineFeatures, model: { layers, weights } }) {
     return cachedResource(gpu.models, id, async () => {
       // Both decoders accept the whitespace in the wrapped model data.
       const compressed = Uint8Array.fromBase64?.(weights) ??
         Uint8Array.from(atob(weights), byte => byte.charCodeAt(0));
       const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      // First-layer kernels are small and still share the generic pipeline.
       const [data, pipelines] = await Promise.all([
         new Response(stream).arrayBuffer(),
-        Promise.all(layers.map((scale, index) => getConvolution(gpu, layers[index - 1], scale))),
+        Promise.all(layers.map((scale, index) => inlineFeatures && index > 0
+          ? undefined : getConvolution(gpu, layers[index - 1], scale))),
       ]);
 
       let offset = 0;
@@ -2586,16 +2664,24 @@
       }
       const buffers = [];
       try {
-        for (const size of sizes) {
+        const passes = layers.map(async (scale, index) => {
+          const size = sizes[index];
+          const start = offset;
+          offset += size;
+          if (!pipelines[index]) {
+            const pipeline = await createConvolution(gpu.device, `${id}/${index}`, layers[index - 1], scale,
+              new DataView(data, start, size));
+            return { pipeline, scale };
+          }
           const buffer = gpu.device.createBuffer({
             label: id, size, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true,
           });
           buffers.push(buffer);
-          new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data, offset, size));
+          new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data, start, size));
           buffer.unmap();
-          offset += size;
-        }
-        return pipelines.map((pipeline, index) => ({ pipeline, buffer: buffers[index], scale: layers[index] }));
+          return { pipeline: pipelines[index], buffer, scale };
+        });
+        return await Promise.all(passes);
       } catch (error) {
         buffers.forEach(buffer => buffer.destroy());
         throw error;
@@ -2672,7 +2758,7 @@
           views.push(output);
           stageViews.set(key, views);
         }
-        const group = bind(device, pipeline, [previous, output, { buffer }]);
+        const group = bind(device, pipeline, buffer ? [previous, output, { buffer }] : [previous, output]);
         previous = output;
         return group;
       });
@@ -2766,7 +2852,7 @@
     },
     {
       id: 'cunny-4x12-ds-f16', title: '3', description: 'CuNNy 4x12 DS · 2× · f16', start: startCuNNy,
-      model: packedModels.quality,
+      model: packedModels.quality, inlineFeatures: true,
     },
     {
       id: 'cunny-4x24-ds-f16', title: '4', description: 'CuNNy 4x24 DS · 2× · f16', start: startCuNNy,
