@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.6
+// @version      0.6.7
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10718,27 +10718,23 @@ fn computeMain(
         display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
         width: 28px; height: 28px; padding: 0;
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
+        font: 600 13px/1 system-ui, sans-serif;
         opacity: 0; pointer-events: none;
       }
       :host([data-visible]) .menu-button, :host([data-active-preset]) .menu-button, .menu-button:focus-visible {
         opacity: 1; pointer-events: auto;
       }
-      :host([data-active-preset]) .menu-button, .menu-button[aria-expanded="true"] {
-        border-bottom-color: transparent;
-      }
-      .preset-indicator, .panel {
-        position: absolute; top: 100%; right: 0; box-sizing: border-box; border: 1px solid #48556a;
-      }
-      .preset-indicator {
-        display: grid; place-items: center; width: 100%; height: 28px;
-        background: #172031; color: #f2f6ff; font: 600 13px/1 system-ui, sans-serif;
+      .menu-button[aria-expanded="true"] { border-bottom-color: transparent; }
+      .menu-button[aria-expanded="false"] {
         box-shadow: inset 0 -2px var(--performance-color, transparent);
       }
-      .menu-button[aria-expanded="true"] + .preset-indicator { display: none; }
+      .menu-preset, :host([data-active-preset]) .menu-button[aria-expanded="false"] svg { display: none; }
+      :host([data-active-preset]) .menu-button[aria-expanded="false"] .menu-preset { display: block; }
       [data-performance="green"] { --performance-color: #3fb950; }
       [data-performance="orange"] { --performance-color: #efa653; }
       [data-performance="red"] { --performance-color: #fa827d; }
       .panel {
+        position: absolute; top: 100%; right: 0; box-sizing: border-box; border: 1px solid #48556a;
         width: 310px; max-width: calc(100vw - 16px); padding: 6px;
         background: #141b29; color: #f2f6ff;
         box-shadow: 0 6px 16px #0007; font: 12px/1.4 system-ui, sans-serif;
@@ -11171,8 +11167,8 @@ fn computeMain(
     menuPath.setAttribute('d', menuIconPaths.menu);
     icon.append(menuPath);
     menu.append(icon);
-    const indicator = element(shadow, 'div', 'preset-indicator');
-    indicator.setAttribute('role', 'img');
+    const menuPreset = element(menu, 'span', 'menu-preset');
+    menuPreset.setAttribute('aria-hidden', 'true');
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
@@ -11203,7 +11199,7 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 跳过 0–2 帧为绿色，至少 3 帧为橙色或红色');
-    state.controls = { host, menu, menuPath, indicator, panel, compare, buttons, stream, status, bars };
+    state.controls = { host, menu, menuPath, menuPreset, panel, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11244,15 +11240,17 @@ fn computeMain(
     const { video, preset, sourceFps, outputFps, output, controls } = state;
     const active = Boolean(preset.start);
     controls.host.toggleAttribute('data-active-preset', active);
-    controls.indicator.hidden = !active;
+    let menuLabel = '视频超分';
+    let color;
     if (active) {
-      const color = state.failed ? 'red' : state.performanceColor;
+      color = state.failed ? 'red' : state.performanceColor;
       const label = state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
-      controls.indicator.textContent = preset.title;
-      controls.indicator.dataset.performance = color ?? '';
-      controls.indicator.title = `预设 ${preset.title} · ${label}`;
-      controls.indicator.setAttribute('aria-label', controls.indicator.title);
+      menuLabel += ` · 预设 ${preset.title} · ${label}`;
     }
+    controls.menuPreset.textContent = active ? preset.title : '';
+    controls.menu.dataset.performance = color ?? '';
+    controls.menu.title = menuLabel;
+    controls.menu.setAttribute('aria-label', menuLabel);
     controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
     for (const [index, button] of controls.buttons.entries()) {
       button.disabled = !video.videoWidth;
