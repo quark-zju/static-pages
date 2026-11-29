@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.6
+// @version      0.10.7
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2792,6 +2792,7 @@
   const menuHideDelay = 5000;
   const historyLength = 37; // 36 full bars and one partially visible bar at maximum panel width.
   const minimumVideoWidth = 0.4;
+  const menuSize = 28;
   const menuRightInset = 2;
   const menuTopOffset = 48;
   const comparisonMaxZoom = 32;
@@ -2814,6 +2815,7 @@
   const videos = new Map();
   let layoutRequest = 0;
   let pointerEvents;
+  let hoverPointer;
   let watchResize = false;
   let pixelRatioQuery;
 
@@ -2825,7 +2827,7 @@
       button { appearance: none; font: inherit; color: inherit; cursor: pointer; }
       .menu-button {
         position: relative; display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
-        width: 28px; height: 28px; padding: 0;
+        width: ${menuSize}px; height: ${menuSize}px; padding: 0;
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
         font: 600 13px/1 system-ui, sans-serif;
         opacity: 0; pointer-events: none;
@@ -3370,12 +3372,15 @@
 
   function updateControlVisibility(state, touch = false) {
     const { host, panel } = state.controls;
-    if (state.hover || !panel.hidden || touch) {
-      clearTimeout(state.hideTimer);
-      state.hideTimer = undefined;
-      host.setAttribute('data-visible', '');
+    const hovered = hoverPointer && overMenuCorner(state, hoverPointer);
+    if (hovered || !panel.hidden || touch) {
+      if (state.hideTimer !== undefined) {
+        clearTimeout(state.hideTimer);
+        state.hideTimer = undefined;
+      }
+      host.toggleAttribute('data-visible', true);
     }
-    if (!state.hover && panel.hidden && host.hasAttribute('data-visible') && state.hideTimer === undefined) {
+    if (!hovered && panel.hidden && host.hasAttribute('data-visible') && state.hideTimer === undefined) {
       state.hideTimer = setTimeout(() => {
         state.hideTimer = undefined;
         host.removeAttribute('data-visible');
@@ -3489,10 +3494,10 @@
 
   function syncLayout(state, style = getComputedStyle(state.video)) {
     const { video, controls, session, rect } = state;
-    const top = Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - 28);
+    const top = Math.max(0, Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - menuSize));
     const right = Math.max(menuRightInset, innerWidth - rect.right + menuRightInset);
     if (controls.top !== top) {
-      controls.host.style.top = `${Math.max(0, top)}px`;
+      controls.host.style.top = `${top}px`;
       controls.top = top;
     }
     if (controls.right !== right) {
@@ -3824,7 +3829,6 @@
     if (state.callback !== undefined) state.video.cancelVideoFrameCallback(state.callback);
     state.controls.host.remove();
     state.controls = undefined;
-    state.hover = false;
     state.hideTimer = undefined;
     state.lastPresented = state.sourceFps = state.outputFps = undefined;
   }
@@ -3855,6 +3859,7 @@
       if (!state.controls) startControls(state);
       hasControls = true;
       syncLayout(state, style);
+      updateControlVisibility(state);
       applySavedPreset(state);
       maybeStart(state);
     }
@@ -3921,28 +3926,34 @@
   }
 
   function overMenuCorner(state, event) {
+    const { top: buttonTop, right: buttonInset } = state.controls;
+    const buttonRight = innerWidth - buttonInset;
+    if (event.clientX >= buttonRight - menuSize && event.clientX <= buttonRight &&
+        event.clientY >= buttonTop && event.clientY <= buttonTop + menuSize) return true;
     const right = Math.min(state.rect.right, innerWidth);
     const top = Math.max(state.rect.top, 0);
     return overVideo(state, event) && event.clientX >= right - 76 && event.clientY <= top + menuTopOffset + 40;
   }
 
   function handlePointer(event) {
-    const path = event.composedPath();
+    const touch = event.pointerType === 'touch';
+    const pressed = event.type === 'pointerdown';
+    const tapped = touch && event.type === 'pointerup';
+    if (!touch && (event.type === 'pointermove' || pressed)) {
+      hoverPointer = { clientX: event.clientX, clientY: event.clientY };
+    } else if (tapped || (!touch && event.type === 'pointerout' && !event.relatedTarget)) {
+      hoverPointer = undefined;
+    } else if (!pressed) {
+      return;
+    }
+    const path = pressed || tapped ? event.composedPath() : undefined;
     for (const state of videos.values()) {
       if (!state.controls) continue;
-      const insideControls = path.includes(state.controls.host);
-      if (event.type === 'pointermove' && event.pointerType !== 'touch') {
-        state.hover = insideControls || overMenuCorner(state, event);
-        updateControlVisibility(state);
-      } else if (event.type === 'pointerout' && !event.relatedTarget && event.pointerType !== 'touch') {
-        state.hover = false;
-        updateControlVisibility(state);
-      } else if (event.type === 'pointerdown' && !insideControls) {
+      const insideControls = path?.includes(state.controls.host);
+      if (pressed && !insideControls) {
         setPanelOpen(state, false);
-      } else if (event.type === 'pointerup' && event.pointerType === 'touch' &&
-                 !insideControls && overVideo(state, event)) {
-        state.hover = false;
-        updateControlVisibility(state, true);
+      } else {
+        updateControlVisibility(state, tapped && !insideControls && overVideo(state, event));
       }
     }
   }
@@ -3965,6 +3976,7 @@
     } else if (pointerEvents) {
       pointerEvents.abort();
       pointerEvents = undefined;
+      hoverPointer = undefined;
     }
   }
 
