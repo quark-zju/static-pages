@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.3
+// @version      0.6.4
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10695,9 +10695,9 @@ fn computeMain(
     close: 'M4 4l8 8 M12 4l-8 8',
   };
   const performanceLabels = {
-    green: '未跳帧',
-    orange: '有跳帧，输出至少 24 fps',
-    red: '有跳帧，输出低于 24 fps',
+    green: '跳过 0–2 帧',
+    orange: '跳过至少 3 帧，输出至少 24 fps',
+    red: '跳过至少 3 帧，输出低于 24 fps',
   };
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
@@ -10734,9 +10734,9 @@ fn computeMain(
         box-shadow: inset 0 -2px var(--performance-color, transparent);
       }
       .menu-button[aria-expanded="true"] + .preset-indicator { display: none; }
-      .preset-indicator[data-performance="green"] { --performance-color: #3fb950; }
-      .preset-indicator[data-performance="orange"] { --performance-color: #efa653; }
-      .preset-indicator[data-performance="red"] { --performance-color: #fa827d; }
+      [data-performance="green"] { --performance-color: #3fb950; }
+      [data-performance="orange"] { --performance-color: #efa653; }
+      [data-performance="red"] { --performance-color: #fa827d; }
       .panel {
         width: 310px; max-width: calc(100vw - 16px); padding: 6px;
         background: #141b29; color: #f2f6ff;
@@ -10772,10 +10772,7 @@ fn computeMain(
         border: 1px solid #38465c;
         background: linear-gradient(to top, transparent calc(50% - 1px), #536477 50%, transparent calc(50% + 1px));
       }
-      .bar { flex: 0 0 6px; background: #86c0cf; }
-      .bar[data-drop="orange"] { background: #efa653; }
-      .bar[data-drop="red"] { background: #fa827d; }
-      .bar[data-gap] { background: #697689; }
+      .bar { flex: 0 0 6px; background: var(--performance-color, #697689); }
       figcaption { margin-top: 4px; color: #bac7db; font-size: 11px; }
       .comparison {
         position: fixed; inset: 0; margin: auto;
@@ -11159,7 +11156,7 @@ fn computeMain(
     const bars = element(figure, 'div', 'bars');
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
-    element(figure, 'figcaption', '', '帧耗时 · 橙色和红色表示跳帧');
+    element(figure, 'figcaption', '', '帧耗时 · 跳过 0–2 帧为绿色，至少 3 帧为橙色或红色');
     state.controls = { host, menu, menuPath, indicator, panel, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
@@ -11229,10 +11226,14 @@ fn computeMain(
     const { bars } = state.controls;
     const bar = document.createElement('span');
     bar.className = 'bar';
-    const dropColor = skipped > 0 ? (outputFps >= 24 ? 'orange' : 'red') : undefined;
-    if (dropColor) bar.dataset.drop = dropColor;
-    state.performanceColor = dropColor ?? (average === undefined ? undefined : 'green');
-    bar.toggleAttribute('data-gap', average === undefined && !skipped);
+    let color;
+    if (skipped >= 3) {
+      color = outputFps >= 24 ? 'orange' : 'red';
+    } else if (average !== undefined || skipped > 0) {
+      color = 'green';
+    }
+    state.performanceColor = color;
+    if (color) bar.dataset.performance = color;
     bar.style.height = `${Math.min(100, Math.max(8, (average ?? budget) / budget * 50))}%`;
     const skippedPercent = (100 * skipped / source).toFixed(1);
     const frameTime = average === undefined ? '无完成帧' : average.toFixed(1) + ' ms / 帧';
