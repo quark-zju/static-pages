@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.1
+// @version      0.10.2
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2474,78 +2474,16 @@
   `;
 
   // SPDX-License-Identifier: LGPL-3.0-or-later
-  function convolutionShader(inputScale, [outX, outY]) {
+  function convolutionShader(inputScale, [outX, outY], weights) {
     const [inX, inY] = inputScale ?? [1, 1];
     const luma = !inputScale;
     const inputs = inX * inY;
     const outputs = outX * outY;
-    const lanes = Array.from({ length: outputs }, (_, lane) => lane);
-    // Keep each output accumulator in a named variable so it can stay in registers.
-    return `
-      enable f16;
-
-      struct Weights {
-        kernel: array<${luma ? 'vec4h' : 'mat4x4h'}, ${inputs * outputs * 9}>,
-        bias: array<vec4h, ${outputs}>,
-        activation: vec4h,
-      }
-
-      @group(0) @binding(0) var source: texture_2d<f32>;
-      @group(0) @binding(1) var output: texture_storage_2d<${format}, write>;
-      @group(0) @binding(2) var<storage, read> weights: Weights;
-      var<workgroup> tile: array<${luma ? 'f16' : 'vec4h'}, ${inputs * 100}>;
-
-      fn activate(value: vec4h, mode: f16) -> vec4h {
-        if (mode == 2.0h) { return clamp(value, vec4h(0.0), vec4h(1.0)); }
-        if (mode == 1.0h) { return max(value, vec4h(0.0)); }
-        return value;
-      }
-
-      @compute @workgroup_size(${workgroupSize}, ${workgroupSize})
-      fn computeMain(
-        @builtin(global_invocation_id) pixel: vec3u,
-        @builtin(local_invocation_id) localId: vec3u,
-        @builtin(local_invocation_index) localIndex: u32,
-      ) {
-        let inputScale = vec2i(${inX}, ${inY});
-        let size = vec2i(textureDimensions(source)) / inputScale;
-        let origin = vec2i(pixel.xy - localId.xy) - 1;
-        // Load the 8×8 tile and its one-pixel halo before any lane can return.
-        for (var i = localIndex; i < ${inputs * 100}u; i += 64u) {
-          let pos = i % 100u;
-          let coord = clamp(origin + vec2i(i32(pos % 10u), i32(pos / 10u)), vec2i(0), size - 1);
-          ${luma ? `tile[i] = f16(dot(textureLoad(source, coord, 0).rgb, vec3f(0.2126, 0.7152, 0.0722)));` : `
-          let lane = i / 100u;
-          let packedCoord = coord * inputScale + vec2i(i32(lane % ${inX}u), i32(lane / ${inX}u));
-          tile[i] = vec4h(textureLoad(source, packedCoord, 0));`}
-        }
-        workgroupBarrier();
-        if (any(vec2i(pixel.xy) >= size)) { return; }
-
-        ${lanes.map(lane => `var r${lane} = vec4h(0.0);`).join('\n        ')}
-        let base = localId.y * 10u + localId.x;
-        for (var group = 0u; group < ${inputs}u; group++) {
-          // The 32-channel model accumulates consecutive 2×2 blocks of packed lanes.
-          let lane = ${inX === 4 && inY === 2 ? '(group & 1u) | ((group & 2u) << 1u) | ((group & 4u) >> 1u)' : 'group'};
-          for (var tap = 0u; tap < 9u; tap++) {
-            let value = tile[lane * 100u + base + (tap / 3u) * 10u + tap % 3u];
-            let k = (group * 9u + tap) * ${outputs}u;
-            ${lanes.map(lane => `r${lane} += weights.kernel[k + ${lane}u] * value;`).join('\n            ')}
-          }
-        }
-
-        let outBase = vec2i(pixel.xy) * vec2i(${outX}, ${outY});
-        let mode = weights.activation.x;
-        ${lanes.map(lane => `textureStore(output, outBase + vec2i(${lane % outX}, ${Math.floor(lane / outX)}),
-          vec4f(activate(r${lane} + weights.bias[${lane}], mode)));`).join('\n        ')}
-      }
-    `;
-  }
-
-  function inlineConvolutionShader([inX, inY], [outX, outY], weights) {
-    const inputs = inX * inY;
-    const outputs = outX * outY;
-    const biasOffset = inputs * 9 * outputs * 16;
+    const coefficientsPerTap = luma ? 4 : 16;
+    const kernelType = luma ? 'vec4h' : 'mat4x4h';
+    // Tile caching pays off for the luma pass and wider feature packs.
+    const useTile = luma || inputs >= 6;
+    const biasOffset = inputs * 9 * outputs * coefficientsPerTap;
     const mode = weights.getUint16((biasOffset + outputs * 4) * 2, true);
 
     function literal(index) {
@@ -2571,11 +2509,13 @@
         const index = group * 9 + tap;
         const x = tap % 3 - 1;
         const y = Math.floor(tap / 3) - 1;
-        lines.push(`let value${index} = loadFeature(pixel, size, vec2i(${x}, ${y}),
-          vec2i(${lane % inX}, ${Math.floor(lane / inX)}));`);
+        const sample = useTile ? `tile[base + ${lane * 100 + (y + 1) * 10 + x + 1}u]`
+          : `loadFeature(pixel, size, vec2i(${x}, ${y}), vec2i(${lane % inX}, ${Math.floor(lane / inX)}))`;
+        lines.push(`let value${index} = ${sample};`);
         for (let output = 0; output < outputs; output++) {
-          const matrix = coefficients((index * outputs + output) * 16, 16);
-          lines.push(`r${output} += mat4x4h(${matrix}) * value${index};`);
+          const offset = (index * outputs + output) * coefficientsPerTap;
+          const kernel = coefficients(offset, coefficientsPerTap);
+          lines.push(`r${output} += ${kernelType}(${kernel}) * value${index};`);
         }
       }
     }
@@ -2588,7 +2528,6 @@
       lines.push(`textureStore(output, outBase + vec2i(${lane % outX}, ${Math.floor(lane / outX)}), vec4f(${value}));`);
     }
 
-    // These unrolled passes benchmarked faster with direct texture loads.
     return `
       enable f16;
 
@@ -2596,15 +2535,35 @@
       @group(0) @binding(0) var source: texture_2d<f32>;
       @group(0) @binding(1) var output: texture_storage_2d<${format}, write>;
 
+      ${useTile ? `
+      var<workgroup> tile: array<${luma ? 'f16' : 'vec4h'}, ${inputs * 100}>;
+      ` : `
       fn loadFeature(pixel: vec2i, size: vec2i, offset: vec2i, lane: vec2i) -> vec4h {
         let coord = clamp(pixel + offset, vec2i(0), size - 1);
         return vec4h(textureLoad(source, coord * inputScale + lane, 0));
-      }
+      }`}
 
       @compute @workgroup_size(${workgroupSize}, ${workgroupSize})
-      fn computeMain(@builtin(global_invocation_id) id: vec3u) {
+      fn computeMain(
+        @builtin(global_invocation_id) id: vec3u,
+        @builtin(local_invocation_id) localId: vec3u,
+        @builtin(local_invocation_index) localIndex: u32,
+      ) {
         let pixel = vec2i(id.xy);
         let size = vec2i(textureDimensions(source)) / inputScale;
+        ${useTile ? `
+        // Load the 8×8 tile and its one-pixel halo before any lane can return.
+        let origin = pixel - vec2i(localId.xy) - 1;
+        for (var i = localIndex; i < ${inputs * 100}u; i += 64u) {
+          let pos = i % 100u;
+          let coord = clamp(origin + vec2i(i32(pos % 10u), i32(pos / 10u)), vec2i(0), size - 1);
+          ${luma ? `tile[i] = f16(dot(textureLoad(source, coord, 0).rgb, vec3f(0.2126, 0.7152, 0.0722)));` : `
+          let lane = i / 100u;
+          let packedCoord = coord * inputScale + vec2i(i32(lane % ${inX}u), i32(lane / ${inX}u));
+          tile[i] = vec4h(textureLoad(source, packedCoord, 0));`}
+        }
+        workgroupBarrier();
+        let base = localId.y * 10u + localId.x;` : ''}
         if (any(pixel >= size)) { return; }
         ${lines.join('\n        ')}
       }
@@ -2621,39 +2580,13 @@
     return cache.get(key);
   }
 
-  function createConvolution(device, label, inputScale, outputScale, inlineWeights) {
-    const code = inlineWeights ? inlineConvolutionShader(inputScale, outputScale, inlineWeights)
-      : convolutionShader(inputScale, outputScale);
-    return device.createComputePipelineAsync({
-      label: `CuNNy ${label}`,
-      layout: 'auto',
-      compute: {
-        module: device.createShaderModule({ code }),
-        entryPoint: 'computeMain',
-      },
-    });
-  }
-
-  function getConvolution(gpu, inputScale, outputScale) {
-    const key = `${inputScale ?? 'luma'}:${outputScale}`;
-    return cachedResource(gpu.convolutions, key, () =>
-      createConvolution(gpu.device, key, inputScale, outputScale));
-  }
-
-  function getModel(gpu, { id, inlineFeatures, model: { layers, weights } }) {
+  function getModel(gpu, { id, model: { layers, weights } }) {
     return cachedResource(gpu.models, id, async () => {
       // Both decoders accept the whitespace in the wrapped model data.
       const compressed = Uint8Array.fromBase64?.(weights) ??
         Uint8Array.from(atob(weights), byte => byte.charCodeAt(0));
       const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      // First-layer kernels are small and still share the generic pipeline.
-      const [data, pipelines] = await Promise.all([
-        new Response(stream).arrayBuffer(),
-        Promise.all(layers.map((scale, index) => inlineFeatures && index > 0
-          ? undefined : getConvolution(gpu, layers[index - 1], scale))),
-      ]);
-
-      let offset = 0;
+      const data = await new Response(stream).arrayBuffer();
       const sizes = layers.map(([outX, outY], index) => {
         const [inX, inY] = layers[index - 1] ?? [1, 1];
         const kernelBytes = index === 0 ? 8 : 32;
@@ -2662,30 +2595,22 @@
       if (data.byteLength !== sizes.reduce((total, size) => total + size, 0)) {
         throw new Error('CuNNy 权重数据长度有误');
       }
-      const buffers = [];
-      try {
-        const passes = layers.map(async (scale, index) => {
-          const size = sizes[index];
-          const start = offset;
-          offset += size;
-          if (!pipelines[index]) {
-            const pipeline = await createConvolution(gpu.device, `${id}/${index}`, layers[index - 1], scale,
-              new DataView(data, start, size));
-            return { pipeline, scale };
-          }
-          const buffer = gpu.device.createBuffer({
-            label: id, size, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true,
-          });
-          buffers.push(buffer);
-          new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data, start, size));
-          buffer.unmap();
-          return { pipeline: pipelines[index], buffer, scale };
+
+      let offset = 0;
+      return Promise.all(layers.map(async (scale, index) => {
+        const size = sizes[index];
+        const code = convolutionShader(layers[index - 1], scale, new DataView(data, offset, size));
+        offset += size;
+        const pipeline = await gpu.device.createComputePipelineAsync({
+          label: `CuNNy ${id}/${index}`,
+          layout: 'auto',
+          compute: {
+            module: gpu.device.createShaderModule({ code }),
+            entryPoint: 'computeMain',
+          },
         });
-        return await Promise.all(passes);
-      } catch (error) {
-        buffers.forEach(buffer => buffer.destroy());
-        throw error;
-      }
+        return { pipeline, scale };
+      }));
     });
   }
 
@@ -2747,7 +2672,7 @@
       const inputHeight = height * 2 ** stageIndex;
       let previous = input;
       const stageViews = new Map();
-      const groups = compute.map(({ pipeline, buffer, scale: [x, y] }) => {
+      const groups = compute.map(({ pipeline, scale: [x, y] }) => {
         // Each pass reads the preceding result. Alternate between
         // two textures whenever consecutive passes share a shape.
         const key = `${x}×${y}`;
@@ -2758,7 +2683,7 @@
           views.push(output);
           stageViews.set(key, views);
         }
-        const group = bind(device, pipeline, buffer ? [previous, output, { buffer }] : [previous, output]);
+        const group = bind(device, pipeline, [previous, output]);
         previous = output;
         return group;
       });
@@ -2820,7 +2745,7 @@
     if (!gpuPromise) {
       const request = requestCuNNyDevice().then(device => {
         const gpu = {
-          device, convolutions: new Map(), presentations: new Map(), models: new Map(),
+          device, presentations: new Map(), models: new Map(),
           sampler: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
         };
         device.lost.then(info => {
@@ -2852,7 +2777,7 @@
     },
     {
       id: 'cunny-4x12-ds-f16', title: '3', description: 'CuNNy 4x12 DS · 2× · f16', start: startCuNNy,
-      model: packedModels.quality, inlineFeatures: true,
+      model: packedModels.quality,
     },
     {
       id: 'cunny-4x24-ds-f16', title: '4', description: 'CuNNy 4x24 DS · 2× · f16', start: startCuNNy,
