@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.3
+// @version      0.10.4
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2838,12 +2838,8 @@
       .menu-button[aria-expanded="false"] {
         box-shadow: inset 0 -2px var(--performance-color, transparent);
       }
-      .menu-preset, :host([data-active-preset]) .menu-button[aria-expanded="false"] svg { display: none; }
-      :host([data-active-preset]) .menu-button[aria-expanded="false"] .menu-preset { display: block; }
-      .menu-preset[data-two-presets] { position: absolute; inset: 0; }
-      .menu-preset[data-two-presets] .menu-first-preset { position: absolute; bottom: 2px; left: 4px; }
-      .menu-second-preset { position: absolute; top: 2px; right: 4px; }
-      .menu-preset [data-skipped] { opacity: .45; filter: blur(.25px); }
+      .menu-scale, :host([data-active-preset]) .menu-button[aria-expanded="false"] svg { display: none; }
+      :host([data-active-preset]) .menu-button[aria-expanded="false"] .menu-scale { display: block; }
       [data-performance="green"] { --performance-color: #3fb950; }
       [data-performance="orange"] { --performance-color: #efa653; }
       [data-performance="red"] { --performance-color: #fa827d; }
@@ -3305,10 +3301,8 @@
     menuPath.setAttribute('d', menuIconPaths.menu);
     icon.append(menuPath);
     menu.append(icon);
-    const menuPreset = element(menu, 'span', 'menu-preset');
-    menuPreset.setAttribute('aria-hidden', 'true');
-    const menuFirstPreset = element(menuPreset, 'span', 'menu-first-preset');
-    const menuSecondPreset = element(menuPreset, 'span', 'menu-second-preset');
+    const menuScale = element(menu, 'span', 'menu-scale');
+    menuScale.setAttribute('aria-hidden', 'true');
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
@@ -3351,7 +3345,7 @@
     bars.setAttribute('aria-label', '暂无性能样本');
     element(chart, 'figcaption', '', 'GPU 帧耗时 / 完成率 · 帧率损失不超过 10% 为绿色');
     state.controls = {
-      host, menu, menuPath, menuPreset, menuFirstPreset, menuSecondPreset, panel, compare, buttons, stream, status, chart, bars,
+      host, menu, menuPath, menuScale, panel, compare, buttons, stream, status, chart, bars,
     };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
@@ -3401,15 +3395,11 @@
     if (active) {
       if (!skipped) color = state.failed ? 'red' : state.performanceColor;
       const label = skipped ? '超分已跳过' : state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
-      const selected = secondPreset ? `4× ${preset.title} → ${secondPreset.title}` : `2× ${preset.title}`;
+      const selected = secondPreset ? `${preset.title} → ${secondPreset.title}` : preset.title;
       menuLabel += ` · ${selected} · ${label}`;
-      if (secondSkipped && !skipped) menuLabel += ' · 4× 已跳过';
+      if (secondSkipped && !skipped) menuLabel += ' · 第二步已跳过';
     }
-    controls.menuFirstPreset.toggleAttribute('data-skipped', skipped);
-    controls.menuSecondPreset.toggleAttribute('data-skipped', secondSkipped);
-    controls.menuPreset.toggleAttribute('data-two-presets', Boolean(secondPreset));
-    controls.menuFirstPreset.textContent = active ? preset.title : '';
-    controls.menuSecondPreset.textContent = secondPreset?.title ?? '';
+    controls.menuScale.textContent = active ? `${2 ** stages}x` : '';
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
