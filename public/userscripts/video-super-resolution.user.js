@@ -11248,7 +11248,7 @@ fn computeMain(
     panel.hidden = true;
     const header = element(panel, 'div', 'panel-header');
     const panelTitle = element(header, 'div', 'panel-title');
-    const heading = element(panelTitle, 'h2', '', 'Presets');
+    element(panelTitle, 'h2', '', '视频超分');
     const version = (typeof GM_info === 'undefined' ? undefined : GM_info?.script?.version) ??
       (typeof GM === 'undefined' ? undefined : GM?.info?.script?.version);
     if (version) element(panelTitle, 'span', 'script-version', `v${version}`);
