@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.6
+// @version      0.9.0
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10821,13 +10821,15 @@ fn computeMain(
         padding: 3px 7px; font: inherit; color: inherit;
       }
       .action:disabled { opacity: .45; cursor: default; }
-      .presets { display: flex; border: 1px solid #45536a; }
+      .presets { display: flex; align-items: stretch; border: 1px solid #45536a; }
+      .presets + .presets { margin-top: 4px; }
+      .preset-scale { flex: 0 0 28px; align-self: center; text-align: center; }
       .preset {
         flex: 1 1 0; min-width: 0; margin: 0; background: #222d40;
-        border: 0; padding: 4px; font-weight: 600;
+        border: 0; border-left: 1px solid #45536a; padding: 4px; font-weight: 600;
       }
-      .preset + .preset { border-left: 1px solid #45536a; }
       .preset[aria-pressed="true"] { color: #102332; background: #a8e2ee; }
+      .preset:disabled { opacity: .45; cursor: default; }
       button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
       .stream { margin: 6px 0 0; font: 12px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
       .status { margin: 4px 0 0; color: #bac7db; }
@@ -10894,12 +10896,12 @@ fn computeMain(
     return frame;
   }
 
-  async function enhanceSnapshot(device, input, preset, secondPreset) {
+  async function enhanceSnapshot(device, input, preset) {
     const outputFormat = 'rgba8unorm';
     const session = {
       device, textures: [],
       sampler: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
-      pipelines: await createPipelines(device, outputFormat, preset, secondPreset),
+      pipelines: await createPipelines(device, outputFormat, preset),
     };
     const factor = 2 ** session.pipelines.length;
     const width = input.width * factor;
@@ -11247,7 +11249,6 @@ fn computeMain(
     const header = element(panel, 'div', 'panel-header');
     const panelTitle = element(header, 'div', 'panel-title');
     const heading = element(panelTitle, 'h2', '', 'Presets');
-    heading.id = 'cunny-presets';
     const version = (typeof GM_info === 'undefined' ? undefined : GM_info?.script?.version) ??
       (typeof GM === 'undefined' ? undefined : GM?.info?.script?.version);
     if (version) element(panelTitle, 'span', 'script-version', `v${version}`);
@@ -11255,16 +11256,24 @@ fn computeMain(
     compare.type = 'button';
     compare.setAttribute('aria-haspopup', 'dialog');
     compare.addEventListener('click', () => openComparison(state));
-    const choices = element(panel, 'div', 'presets');
-    choices.setAttribute('role', 'group');
-    choices.setAttribute('aria-labelledby', heading.id);
-    const buttons = presets.map(preset => {
-      const button = element(choices, 'button', 'preset', preset.title);
-      button.type = 'button';
-      button.title = preset.description;
-      button.setAttribute('aria-label', `${preset.title} · ${preset.description}`);
-      button.addEventListener('click', () => selectPreset(state, preset));
-      return button;
+    const buttons = [2, 4].map((scale, rowIndex) => {
+      const choices = element(panel, 'div', 'presets');
+      choices.setAttribute('role', 'group');
+      choices.setAttribute('aria-label', `${scale}x`);
+      element(choices, 'span', 'preset-scale', `${scale}x`);
+      return presets.map(preset => {
+        const button = element(choices, 'button', 'preset', preset.title);
+        button.type = 'button';
+        button.title = rowIndex
+          ? (preset.start ? preset.description.replace(' · 2×', ' · 4×') : '仅使用 2× 超分')
+          : preset.description;
+        button.setAttribute('aria-label', `${preset.title} · ${button.title}`);
+        button.addEventListener('click', () => {
+          if (rowIndex) selectPreset(state, state.preset, preset);
+          else selectPreset(state, preset, state.secondPreset);
+        });
+        return button;
+      });
     });
     const stream = element(panel, 'p', 'stream');
     const status = element(panel, 'p', 'status');
@@ -11312,7 +11321,7 @@ fn computeMain(
 
   function updateControls(state) {
     if (!state.controls) return;
-    const { video, preset, sourceFps, outputFps, output, controls } = state;
+    const { video, preset, secondPreset, sourceFps, outputFps, output, controls } = state;
     const active = Boolean(preset.start);
     controls.host.toggleAttribute('data-active-preset', active);
     let menuLabel = '视频超分';
@@ -11320,16 +11329,21 @@ fn computeMain(
     if (active) {
       color = state.failed ? 'red' : state.performanceColor;
       const label = state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
-      menuLabel += ` · 预设 ${preset.title} · ${label}`;
+      const selected = secondPreset ? `4× ${preset.title} → ${secondPreset.title}` : `2× ${preset.title}`;
+      menuLabel += ` · ${selected} · ${label}`;
     }
-    controls.menuPreset.textContent = active ? preset.title : '';
+    controls.menuPreset.textContent = secondPreset ? '4×' : (active ? preset.title : '');
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
     controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
-    for (const [index, button] of controls.buttons.entries()) {
+    const [firstButtons, secondButtons] = controls.buttons;
+    const firstLevel = presets.indexOf(preset);
+    for (const [index, button] of firstButtons.entries()) {
       button.disabled = !video.videoWidth;
-      button.setAttribute('aria-pressed', String(presets[index] === preset));
+      button.setAttribute('aria-pressed', String(index === firstLevel));
+      secondButtons[index].disabled = button.disabled || firstLevel === 0 || index > firstLevel;
+      secondButtons[index].setAttribute('aria-pressed', String(presets[index] === (secondPreset ?? presets[0])));
     }
     const fps = value => value === undefined ? '—' : value.toFixed(value >= 10 || value === 0 ? 0 : 1);
     const source = video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : '—';
@@ -11518,9 +11532,10 @@ fn computeMain(
     updateControls(state);
   }
 
-  function applyPreset(state, preset) {
+  function applyPreset(state, preset, secondPreset) {
     stopCuNNy(state);
     state.preset = preset;
+    state.secondPreset = secondPreset;
     state.failed = false;
     state.performanceColor = undefined;
     state.message = '';
@@ -11540,23 +11555,29 @@ fn computeMain(
 
   function applySavedPreset(state) {
     if (!state.controls) return;
-    const tier = resolutionTier(state.video);
-    const preset = savedPresets.get(tier) ?? presets[0];
-    if (state.preset !== preset) applyPreset(state, preset);
+    const { preset = presets[0], secondPreset } = savedPresets.get(resolutionTier(state.video)) ?? {};
+    if (state.preset !== preset || state.secondPreset !== secondPreset) applyPreset(state, preset, secondPreset);
   }
 
-  function selectPreset(state, preset) {
+  function limitSecondPreset(preset, secondPreset = presets[0]) {
+    const level = Math.min(presets.indexOf(preset), presets.indexOf(secondPreset));
+    return level > 0 ? presets[level] : undefined;
+  }
+
+  function selectPreset(state, preset, secondPreset) {
     const tier = resolutionTier(state.video);
     if (!tier) return;
+    secondPreset = limitSecondPreset(preset, secondPreset);
     preferenceChanges.set(tier, (preferenceChanges.get(tier) ?? 0) + 1);
-    savedPresets.set(tier, preset);
-    applyPreset(state, preset);
+    savedPresets.set(tier, { preset, secondPreset });
+    applyPreset(state, preset, secondPreset);
     for (const other of videos.values()) {
       if (other !== state) applySavedPreset(other);
     }
     if (typeof GM !== 'undefined') {
+      const value = secondPreset ? { first: preset.id, second: secondPreset.id } : preset.id;
       preferenceWrite = preferenceWrite
-        .then(() => GM.setValue(`preset/${tier}`, preset.id))
+        .then(() => GM.setValue(`preset/${tier}`, value))
         .catch(error => console.warn('[CuNNy fast DS] 无法保存预设', error));
     }
   }
@@ -11567,11 +11588,15 @@ fn computeMain(
     const observedChanges = new Map(preferenceChanges);
     try {
       await preferenceWrite;
-      const ids = await Promise.all(tiers.map(tier => GM.getValue(`preset/${tier}`, 'off')));
+      const values = await Promise.all(tiers.map(tier => GM.getValue(`preset/${tier}`, 'off')));
       if (load !== preferenceLoad) return;
       tiers.forEach((tier, index) => {
         if (observedChanges.get(tier) === preferenceChanges.get(tier)) {
-          savedPresets.set(tier, presets.find(preset => preset.id === ids[index]) ?? presets[0]);
+          const value = values[index];
+          const firstId = typeof value === 'string' ? value : value?.first;
+          const preset = presets.find(model => model.id === firstId) ?? presets[0];
+          const secondPreset = presets.find(model => model.id === value?.second);
+          savedPresets.set(tier, { preset, secondPreset: limitSecondPreset(preset, secondPreset) });
         }
       });
       videos.forEach(applySavedPreset);
@@ -11590,6 +11615,7 @@ fn computeMain(
   function startControls(state) {
     const { video } = state;
     state.preset = presets[0];
+    state.secondPreset = undefined;
     state.failed = false;
     state.performanceColor = undefined;
     state.message = '';

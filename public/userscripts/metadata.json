@@ -11,7 +11,7 @@
   },
   {
     "name": "Video Super Resolution",
-    "description": "使用 CuNNy 和 WebGPU 实时增强网页视频，把宽和高各放大两倍。可在视频右上角选择五档质量。需要支持 shader-f16 的 WebGPU 浏览器与设备。",
+    "description": "使用 CuNNy 和 WebGPU 实时增强网页视频，支持 2x 和 4x 超分，每排可选五档质量。需要支持 shader-f16 的 WebGPU 浏览器与设备。",
     "file": "video-super-resolution.user.js"
   }
 ]
