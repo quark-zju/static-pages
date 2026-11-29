@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.5
+// @version      0.8.6
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10723,7 +10723,7 @@ fn computeMain(
   ];
   const sampleInterval = 2000;
   const menuHideDelay = 5000;
-  const historyLength = 30;
+  const historyLength = 37; // 36 full bars and one partially visible bar at maximum panel width.
   const minimumVideoWidth = 0.4;
   const menuRightInset = 2;
   const menuTopOffset = 48;
