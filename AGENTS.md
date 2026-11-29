@@ -1,5 +1,12 @@
 Do not modify README.md by default. Put project specific instructions in AGENTS.md.
 
+## Subproject tests
+
+Do not modify the repository-wide GitHub Actions workflow for subproject work.
+Keep subproject tests in a dedicated subdirectory and run them locally. For
+the cube pattern transformer, run `node --test *.test.mjs` from
+`tests/cube-pattern-transformer/` with Node.js 22 or later.
+
 ## Publishing userscripts
 
 Place each `.user.js` file in `public/userscripts/` and add its `name`,
