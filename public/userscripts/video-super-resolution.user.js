@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.0
+// @version      0.6.1
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10685,8 +10685,12 @@ fn computeMain(
   const menuHideDelay = 5000;
   const historyLength = 30;
   const minimumVideoWidth = 0.4;
-  const menuInset = 8;
-  const menuTopOffset = 36;
+  const menuRightInset = 2;
+  const menuTopOffset = 48;
+  const menuIconPaths = {
+    menu: 'M3 4h10 M3 8h10 M3 12h10',
+    close: 'M4 4l8 8 M12 4l-8 8',
+  };
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
   const preferenceChanges = new Map();
@@ -10699,12 +10703,13 @@ fn computeMain(
   controlsStyles.replaceSync(`
       :host { all: initial; position: fixed; z-index: 2147483646; color-scheme: dark; }
       [hidden] { display: none !important; }
-      button { font: inherit; color: inherit; cursor: pointer; }
+      button, select, dialog { border-radius: 0; }
+      button { appearance: none; font: inherit; color: inherit; cursor: pointer; }
       .menu-button {
         display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
-        width: 28px; height: 28px; padding: 0; border-radius: 4px;
+        width: 28px; height: 28px; padding: 0;
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
-        font: 16px/1 system-ui; opacity: 0; pointer-events: none;
+        opacity: 0; pointer-events: none;
       }
       :host([data-visible]) .menu-button, .menu-button:focus-visible {
         opacity: 1; pointer-events: auto;
@@ -10723,7 +10728,7 @@ fn computeMain(
       .panel-header { margin-bottom: 4px; }
       .panel-header h2 { margin: 0; }
       .action, .column-header select {
-        background: #222d40; border: 1px solid #45536a; border-radius: 4px;
+        background: #222d40; border: 1px solid #45536a;
         padding: 3px 7px; font: inherit; color: inherit;
       }
       .action:disabled { opacity: .45; cursor: default; }
@@ -10754,7 +10759,7 @@ fn computeMain(
         position: fixed; inset: 0; margin: auto;
         box-sizing: border-box; width: min(1400px, calc(100% - 16px)); max-width: none;
         height: min(820px, calc(100% - 16px)); max-height: none; padding: 10px;
-        background: #141b29; color: #f2f6ff; border: 1px solid #48556a; border-radius: 8px;
+        background: #141b29; color: #f2f6ff; border: 1px solid #48556a;
         font: 13px/1.4 system-ui, sans-serif;
       }
       .comparison[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
@@ -11081,12 +11086,25 @@ fn computeMain(
     host.dataset.cunnyControls = '';
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.adoptedStyleSheets = [controlsStyles];
-    const menu = element(shadow, 'button', 'menu-button', '☰');
+    const menu = element(shadow, 'button', 'menu-button');
     menu.type = 'button';
     menu.title = '视频超分';
     menu.setAttribute('aria-label', '视频超分');
     menu.setAttribute('aria-expanded', 'false');
     menu.setAttribute('aria-controls', 'cunny-panel');
+    const svgNamespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(svgNamespace, 'svg');
+    icon.setAttribute('viewBox', '0 0 16 16');
+    icon.setAttribute('width', '16');
+    icon.setAttribute('height', '16');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '1.5');
+    icon.setAttribute('aria-hidden', 'true');
+    const menuPath = document.createElementNS(svgNamespace, 'path');
+    menuPath.setAttribute('d', menuIconPaths.menu);
+    icon.append(menuPath);
+    menu.append(icon);
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
@@ -11117,7 +11135,7 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 橙色和红色表示跳帧');
-    state.controls = { host, menu, panel, compare, buttons, stream, status, bars };
+    state.controls = { host, menu, menuPath, panel, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11131,9 +11149,9 @@ fn computeMain(
   }
 
   function setPanelOpen(state, open) {
-    const { menu, panel } = state.controls;
+    const { menu, menuPath, panel } = state.controls;
     panel.hidden = !open;
-    menu.textContent = open ? '×' : '☰';
+    menuPath.setAttribute('d', open ? menuIconPaths.close : menuIconPaths.menu);
     menu.setAttribute('aria-expanded', String(open));
     updateControlVisibility(state);
   }
@@ -11214,7 +11232,7 @@ fn computeMain(
     const { video, controls, session, rect } = state;
     const top = Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - 28);
     controls.host.style.top = `${Math.max(0, top)}px`;
-    controls.host.style.right = `${Math.max(menuInset, innerWidth - rect.right + menuInset)}px`;
+    controls.host.style.right = `${Math.max(menuRightInset, innerWidth - rect.right + menuRightInset)}px`;
     if (controls.host.parentNode !== video.parentNode) video.after(controls.host);
     if (!session?.canvas) return;
     const { canvas } = session;
