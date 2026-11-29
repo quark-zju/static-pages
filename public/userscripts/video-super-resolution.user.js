@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.9.1
+// @version      0.9.2
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10783,7 +10783,7 @@ fn computeMain(
       button, select, dialog { border-radius: 0; }
       button { appearance: none; font: inherit; color: inherit; cursor: pointer; }
       .menu-button {
-        display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
+        position: relative; display: grid; place-items: center; margin-left: auto; box-sizing: border-box;
         width: 28px; height: 28px; padding: 0;
         border: 1px solid #48556a; background: #172031; color: #f2f6ff;
         font: 600 13px/1 system-ui, sans-serif;
@@ -10798,6 +10798,9 @@ fn computeMain(
       }
       .menu-preset, :host([data-active-preset]) .menu-button[aria-expanded="false"] svg { display: none; }
       :host([data-active-preset]) .menu-button[aria-expanded="false"] .menu-preset { display: block; }
+      .menu-preset[data-two-presets] { position: absolute; inset: 0; }
+      .menu-preset[data-two-presets] .menu-first-preset { position: absolute; bottom: 2px; left: 4px; }
+      .menu-second-preset { position: absolute; top: 2px; right: 4px; }
       [data-performance="green"] { --performance-color: #3fb950; }
       [data-performance="orange"] { --performance-color: #efa653; }
       [data-performance="red"] { --performance-color: #fa827d; }
@@ -11270,6 +11273,8 @@ fn computeMain(
     menu.append(icon);
     const menuPreset = element(menu, 'span', 'menu-preset');
     menuPreset.setAttribute('aria-hidden', 'true');
+    const menuFirstPreset = element(menuPreset, 'span', 'menu-first-preset');
+    const menuSecondPreset = element(menuPreset, 'span', 'menu-second-preset');
     const panel = element(shadow, 'section', 'panel');
     panel.id = 'cunny-panel';
     panel.setAttribute('aria-label', '超分设置');
@@ -11311,7 +11316,9 @@ fn computeMain(
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
     element(figure, 'figcaption', '', '帧耗时 · 帧率损失不超过 10% 为绿色');
-    state.controls = { host, menu, menuPath, menuPreset, panel, compare, buttons, stream, status, bars };
+    state.controls = {
+      host, menu, menuPath, menuPreset, menuFirstPreset, menuSecondPreset, panel, compare, buttons, stream, status, bars,
+    };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11360,7 +11367,9 @@ fn computeMain(
       const selected = secondPreset ? `4× ${preset.title} → ${secondPreset.title}` : `2× ${preset.title}`;
       menuLabel += ` · ${selected} · ${label}`;
     }
-    controls.menuPreset.textContent = active ? preset.title + (secondPreset ? '²' : '') : '';
+    controls.menuPreset.toggleAttribute('data-two-presets', Boolean(secondPreset));
+    controls.menuFirstPreset.textContent = active ? preset.title : '';
+    controls.menuSecondPreset.textContent = secondPreset?.title ?? '';
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
