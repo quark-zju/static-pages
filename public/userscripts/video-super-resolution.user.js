@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.2
+// @version      0.6.3
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10687,6 +10687,9 @@ fn computeMain(
   const minimumVideoWidth = 0.4;
   const menuRightInset = 2;
   const menuTopOffset = 48;
+  const comparisonDefaultZoom = 2;
+  const comparisonMaxZoom = 32;
+  const comparisonWheelInterval = 100;
   const menuIconPaths = {
     menu: 'M3 4h10 M3 8h10 M3 12h10',
     close: 'M4 4l8 8 M12 4l-8 8',
@@ -10915,9 +10918,10 @@ fn computeMain(
     const grid = element(dialog, 'div', 'comparison-grid');
     const columns = [];
     const models = presets.slice(1);
-    let zoom = 1;
+    let zoom = comparisonDefaultZoom;
     let centerX = 0.5;
     let centerY = 0.5;
+    let nextWheelStep = 0;
     let closed = false;
     let devicePromise;
     let pending = Promise.resolve();
@@ -10930,19 +10934,17 @@ fn computeMain(
       return devicePromise;
     }
 
-    function fit(view) {
-      return Math.min(view.clientWidth / original.width, view.clientHeight / original.height);
-    }
-
     function redraw() {
       const view = columns[0].view;
-      const scale = fit(view) * zoom;
-      if (!scale) return;
-      const boundX = Math.min(0.5, view.clientWidth / (2 * original.width * scale));
-      const boundY = Math.min(0.5, view.clientHeight / (2 * original.height * scale));
+      if (!view.clientWidth || !view.clientHeight) return;
+      const density = window.devicePixelRatio;
+      // Zoom is in canvas pixels per source pixel, independent of column size.
+      const imageWidth = original.width * zoom;
+      const imageHeight = original.height * zoom;
+      const boundX = Math.min(0.5, Math.round(view.clientWidth * density) / (2 * imageWidth));
+      const boundY = Math.min(0.5, Math.round(view.clientHeight * density) / (2 * imageHeight));
       centerX = Math.max(boundX, Math.min(1 - boundX, centerX));
       centerY = Math.max(boundY, Math.min(1 - boundY, centerY));
-      const density = window.devicePixelRatio || 1;
       for (const { view, canvas, context, image } of columns) {
         const { clientWidth, clientHeight } = view;
         if (!clientWidth || !clientHeight) continue;
@@ -10953,23 +10955,20 @@ fn computeMain(
         context.resetTransform();
         context.clearRect(0, 0, width, height);
         if (!image) continue;
-        const scale = fit(view) * zoom;
-        const imageWidth = original.width * scale * width / clientWidth;
-        const imageHeight = original.height * scale * height / clientHeight;
         context.imageSmoothingEnabled = false;
-        context.drawImage(image, width / 2 - centerX * imageWidth, height / 2 - centerY * imageHeight,
+        context.drawImage(image,
+          Math.round(width / 2 - centerX * imageWidth), Math.round(height / 2 - centerY * imageHeight),
           imageWidth, imageHeight);
       }
-      zoomLabel.textContent = Math.round(zoom * 100) + '%';
+      zoomLabel.textContent = zoom * 100 + '%';
       zoomOut.disabled = zoom === 1;
-      zoomIn.disabled = zoom === 32;
+      zoomIn.disabled = zoom === comparisonMaxZoom;
     }
 
-    function changeZoom(next, view = columns[0].view, x = 0, y = 0) {
-      next = Math.max(1, Math.min(32, next));
-      const scale = fit(view);
-      if (!scale || next === zoom) return;
-      const offset = (1 / zoom - 1 / next) / scale;
+    function changeZoom(factor, x = 0, y = 0) {
+      const next = Math.max(1, Math.min(comparisonMaxZoom, zoom * factor));
+      if (next === zoom) return;
+      const offset = (1 / zoom - 1 / next) * window.devicePixelRatio;
       centerX += x * offset / original.width;
       centerY += y * offset / original.height;
       zoom = next;
@@ -10980,9 +10979,10 @@ fn computeMain(
       let drag;
       view.addEventListener('wheel', event => {
         event.preventDefault();
+        if (!event.deltaY || event.timeStamp < nextWheelStep) return;
+        nextWheelStep = event.timeStamp + comparisonWheelInterval;
         const rect = view.getBoundingClientRect();
-        const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-        changeZoom(zoom * Math.exp(-event.deltaY * units / 500), view,
+        changeZoom(event.deltaY < 0 ? 2 : 0.5,
           event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
       }, { passive: false });
       view.addEventListener('pointerdown', event => {
@@ -10992,10 +10992,9 @@ fn computeMain(
       });
       view.addEventListener('pointermove', event => {
         if (!drag || !view.hasPointerCapture(event.pointerId)) return;
-        const scale = fit(view) * zoom;
-        if (!scale) return;
-        centerX -= (event.clientX - drag.x) / (original.width * scale);
-        centerY -= (event.clientY - drag.y) / (original.height * scale);
+        const scale = window.devicePixelRatio / zoom;
+        centerX -= (event.clientX - drag.x) * scale / original.width;
+        centerY -= (event.clientY - drag.y) * scale / original.height;
         drag = { x: event.clientX, y: event.clientY };
         redraw();
       });
@@ -11086,16 +11085,21 @@ fn computeMain(
     add.addEventListener('click', () => {
       addColumn(models.find(model => !columns.some(column => column.preset === model)));
     });
-    zoomOut.addEventListener('click', () => changeZoom(zoom / 1.5));
-    zoomIn.addEventListener('click', () => changeZoom(zoom * 1.5));
+    zoomOut.addEventListener('click', () => changeZoom(0.5));
+    zoomIn.addEventListener('click', () => changeZoom(2));
     reset.addEventListener('click', () => {
-      zoom = 1;
+      zoom = comparisonDefaultZoom;
       centerX = centerY = 0.5;
       redraw();
     });
     addColumn();
     addColumn(state.preset.start ? state.preset : models[0]);
     dialog.showModal();
+    try {
+      video.pause();
+    } catch {
+      // A player may reject pausing. The captured frame is already available.
+    }
     resize.observe(grid);
     redraw();
   }
