@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.4
+// @version      0.10.5
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2794,7 +2794,6 @@
   const minimumVideoWidth = 0.4;
   const menuRightInset = 2;
   const menuTopOffset = 48;
-  const comparisonDefaultZoom = 2;
   const comparisonMaxZoom = 32;
   const comparisonWheelInterval = 100;
   const comparisonIdleCacheBytes = 128 * 1024 ** 2;
@@ -3037,7 +3036,8 @@
     const columns = [];
     const models = presets.slice(1);
     const snapshots = new Map();
-    let zoom = comparisonDefaultZoom;
+    const defaultZoom = state.secondPreset ? 4 : 2;
+    let zoom = defaultZoom;
     let centerX = 0.5;
     let centerY = 0.5;
     let nextWheelStep = 0;
@@ -3261,7 +3261,7 @@
     zoomIn.addEventListener('click', () => changeZoom(2));
     nearestNeighbor.addEventListener('change', redraw);
     reset.addEventListener('click', () => {
-      zoom = comparisonDefaultZoom;
+      zoom = defaultZoom;
       centerX = centerY = 0.5;
       redraw();
     });
