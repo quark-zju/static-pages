@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.8.0
+// @version      0.8.1
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10902,9 +10902,9 @@ fn computeMain(
     close: 'M4 4l8 8 M12 4l-8 8',
   };
   const performanceLabels = {
-    green: '输出比原视频少 2 fps 以内',
-    orange: '帧率下降超过 2 fps，输出至少 24 fps',
-    red: '帧率下降超过 2 fps，输出低于 24 fps',
+    green: '帧率损失不超过 10%',
+    orange: '帧率损失超过 10%，输出至少 24 fps',
+    red: '帧率损失超过 10%，输出低于 24 fps',
   };
   const sparseFramesPreference = 'playback/sparseFrames';
   let sparseFramesEnabled = true;
@@ -11412,7 +11412,7 @@ fn computeMain(
     const bars = element(figure, 'div', 'bars');
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
-    element(figure, 'figcaption', '', '帧耗时 · 输出比原视频少 2 fps 以内为绿色');
+    element(figure, 'figcaption', '', '帧耗时 · 帧率损失不超过 10% 为绿色');
     state.controls = { host, menu, menuPath, menuPreset, panel, sparseFrames, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
@@ -11487,11 +11487,13 @@ fn computeMain(
     const average = completed ? totalTime / completed : undefined;
     const budget = 1000 * seconds / source;
     const outputFps = completed / seconds;
-    const fpsLoss = Math.max(0, (source - completed) / seconds);
+    const frameLoss = Math.max(0, source - completed);
+    const fpsLoss = frameLoss / seconds;
+    const lossPercent = 100 * frameLoss / source;
     const bar = document.createElement('span');
     bar.className = 'bar';
     let color;
-    if (fpsLoss > 2) {
+    if (lossPercent > 10) {
       color = outputFps >= 24 ? 'orange' : 'red';
     } else if (completed || skipped) {
       color = 'green';
@@ -11506,7 +11508,7 @@ fn computeMain(
     const maskLabel = affected === null ? '' : ` · 抽样变化范围 ${affected.toFixed(1)}%`;
     bar.title = [
       `${frameTime} · 预算 ${budget.toFixed(1)} ms · 总计 ${source} 帧 · 跳过 ${skipped} 帧 (${skippedPercent}%)`,
-      `原视频 ${(source / seconds).toFixed(1)} fps · 输出 ${outputFps.toFixed(1)} fps · 少 ${fpsLoss.toFixed(1)} fps`,
+      `原视频 ${(source / seconds).toFixed(1)} fps · 输出 ${outputFps.toFixed(1)} fps · 少 ${fpsLoss.toFixed(1)} fps (${lossPercent.toFixed(1)}%)`,
       `完整超分 ${fullFrames} 帧${pathTime(fullFrames, fullTime)}`,
       `掩码路径 ${sparseFrames} 帧${pathTime(sparseFrames, sparseTime)}${maskLabel}`,
     ].join('\n');
