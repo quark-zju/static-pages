@@ -10590,8 +10590,8 @@ fn computeMain(
     }
   `;
 
-  async function createPipelines(device, canvasFormat, shaders) {
-    const compute = await Promise.all(shaders.map((code, index) => {
+  function createComputePipelines(device, shaders) {
+    return Promise.all(shaders.map((code, index) => {
       const count = index === 0 ? 1 : 2;
       const visibility = GPUShaderStage.COMPUTE;
       const bindings = Array.from({ length: count }, (_, binding) => ({
@@ -10608,13 +10608,25 @@ fn computeMain(
         compute: { module: device.createShaderModule({ code }), entryPoint: 'computeMain' },
       });
     }));
+  }
+
+  async function createPipelines(device, outputFormat, preset, secondPreset) {
     const shader = device.createShaderModule({ code: presentation });
-    const render = await device.createRenderPipelineAsync({
+    const createRender = format => device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: shader, entryPoint: 'vertexMain' },
-      fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: canvasFormat }] },
+      fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format }] },
     });
-    return { compute, render };
+    const models = secondPreset ? [preset, secondPreset] : [preset];
+    const compute = new Map([...new Set(models)].map(model =>
+      [model, createComputePipelines(device, model.shaders)]));
+    return Promise.all(models.map(async (model, index) => {
+      const [passes, render] = await Promise.all([
+        compute.get(model),
+        createRender(index === models.length - 1 ? outputFormat : format),
+      ]);
+      return { compute: passes, render, scales: model.scales };
+    }));
   }
 
   function bind(device, pipeline, resources) {
@@ -10625,11 +10637,13 @@ fn computeMain(
   }
 
   function allocateFrame(session, width, height) {
-    const { device, sampler, pipelines, scales } = session;
+    const { device, sampler, pipelines } = session;
     const limit = device.limits.maxTextureDimension2D;
-    if (width * 2 > limit || height * 2 > limit ||
-        scales.some(([x, y]) => width * x > limit || height * y > limit)) {
-      throw new Error('此分辨率的 2× 超出设备纹理尺寸上限');
+    const factor = 2 ** pipelines.length;
+    if (width * factor > limit || height * factor > limit ||
+        pipelines.some(({ scales }, index) => scales.some(([x, y]) =>
+          width * 2 ** index * x > limit || height * 2 ** index * y > limit))) {
+      throw new Error(`此分辨率的 ${factor}× 超出设备纹理尺寸上限`);
     }
 
     session.textures.forEach(texture => texture.destroy());
@@ -10643,49 +10657,60 @@ fn computeMain(
     };
     // copyExternalImageToTexture requires COPY_DST and RENDER_ATTACHMENT.
     const source = makeTexture(width, height, GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT);
-    const sourceView = source.createView();
-    let previous = sourceView;
-    const stageViews = new Map();
-    const groups = scales.map(([x, y], index) => {
-      // Each pass only reads the source and the preceding result. Alternate
-      // between two textures of a given shape when consecutive passes share it.
-      const key = `${x}×${y}`;
-      const views = stageViews.get(key) ?? [];
-      let output = views.find(view => view !== previous);
-      if (!output) {
-        output = makeTexture(width * x, height * y, GPUTextureUsage.STORAGE_BINDING).createView();
-        views.push(output);
-        stageViews.set(key, views);
-      }
-      const inputs = index === 0 ? [sourceView] : [previous, sourceView];
-      previous = output;
-      return bind(device, pipelines.compute[index], [...inputs, sampler, output]);
+    let input = source.createView();
+    const stages = pipelines.map(({ compute, render, scales }, stageIndex) => {
+      const inputWidth = width * 2 ** stageIndex;
+      const inputHeight = height * 2 ** stageIndex;
+      let previous = input;
+      const stageViews = new Map();
+      const groups = scales.map(([x, y], index) => {
+        // Each pass reads the input and preceding result. Alternate between
+        // two textures whenever consecutive passes share a shape.
+        const key = `${x}×${y}`;
+        const views = stageViews.get(key) ?? [];
+        let output = views.find(view => view !== previous);
+        if (!output) {
+          output = makeTexture(inputWidth * x, inputHeight * y, GPUTextureUsage.STORAGE_BINDING).createView();
+          views.push(output);
+          stageViews.set(key, views);
+        }
+        const inputs = index === 0 ? [input] : [previous, input];
+        previous = output;
+        return bind(device, compute[index], [...inputs, sampler, output]);
+      });
+      const present = bind(device, render, [sampler, input, previous]);
+      const intermediate = stageIndex < pipelines.length - 1
+        ? makeTexture(inputWidth * 2, inputHeight * 2, GPUTextureUsage.RENDER_ATTACHMENT).createView()
+        : undefined;
+      input = intermediate;
+      return { width: inputWidth, height: inputHeight, groups, present, intermediate };
     });
-    session.frame = {
-      width, height, source, groups,
-      present: bind(device, pipelines.render, [sampler, sourceView, previous]),
-    };
+    session.frame = { width, height, source, stages };
   }
 
   function encodeFrame({ device, pipelines, frame }, input, targetView) {
-    const { width, height, source, groups, present } = frame;
+    const { width, height, source, stages } = frame;
     device.queue.copyExternalImageToTexture({ source: input }, { texture: source }, [width, height]);
     const encoder = device.createCommandEncoder();
-    for (const [index, pipeline] of pipelines.compute.entries()) {
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, groups[index]);
-      // The packed textures still dispatch one thread per source pixel.
-      pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
-      pass.end();
+    for (const [stageIndex, { compute, render }] of pipelines.entries()) {
+      const stage = stages[stageIndex];
+      for (const [index, pipeline] of compute.entries()) {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, stage.groups[index]);
+        // The packed textures still dispatch one thread per input pixel.
+        pass.dispatchWorkgroups(Math.ceil(stage.width / workgroupSize), Math.ceil(stage.height / workgroupSize));
+        pass.end();
+      }
+      const output = encoder.beginRenderPass({
+        colorAttachments: [{ view: stage.intermediate ?? targetView, loadOp: 'clear', storeOp: 'store',
+          clearValue: [0, 0, 0, 1] }],
+      });
+      output.setPipeline(render);
+      output.setBindGroup(0, stage.present);
+      output.draw(3);
+      output.end();
     }
-    const output = encoder.beginRenderPass({
-      colorAttachments: [{ view: targetView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-    });
-    output.setPipeline(pipelines.render);
-    output.setBindGroup(0, present);
-    output.draw(3);
-    output.end();
     return encoder;
   }
 
@@ -10694,7 +10719,10 @@ fn computeMain(
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('WebGPU 找不到可用的 GPU');
     if (!adapter.features.has('shader-f16')) throw new Error('此设备的 WebGPU 不支持 shader-f16');
-    return adapter.requestDevice({ requiredFeatures: ['shader-f16'] });
+    return adapter.requestDevice({
+      requiredFeatures: ['shader-f16'],
+      requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
+    });
   }
 
   const presets = [
@@ -10866,15 +10894,16 @@ fn computeMain(
     return frame;
   }
 
-  async function enhanceSnapshot(device, input, preset) {
+  async function enhanceSnapshot(device, input, preset, secondPreset) {
     const outputFormat = 'rgba8unorm';
     const session = {
-      device, textures: [], scales: preset.scales,
+      device, textures: [],
       sampler: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
-      pipelines: await createPipelines(device, outputFormat, preset.shaders),
+      pipelines: await createPipelines(device, outputFormat, preset, secondPreset),
     };
-    const width = input.width * 2;
-    const height = input.height * 2;
+    const factor = 2 ** session.pipelines.length;
+    const width = input.width * factor;
+    const height = input.height * factor;
     const rowBytes = width * 4;
     // WebGPU texture-to-buffer copies require 256-byte row alignment.
     const bytesPerRow = Math.ceil(rowBytes / 256) * 256;
@@ -11404,8 +11433,9 @@ fn computeMain(
         session.canvas.hidden = true;
         state.output = undefined;
         allocateFrame(session, width, height);
-        session.canvas.width = width * 2;
-        session.canvas.height = height * 2;
+        const factor = 2 ** pipelines.length;
+        session.canvas.width = width * factor;
+        session.canvas.height = height * factor;
       }
       const encoder = encodeFrame(session, video, context.getCurrentTexture().createView());
       device.queue.submit([encoder.finish()]);
@@ -11436,7 +11466,7 @@ fn computeMain(
 
   async function startCuNNy(state) {
     const { video, preset } = state;
-    const session = { textures: [], scales: preset.scales };
+    const session = { textures: [] };
     state.session = session;
     state.message = '正在启动 WebGPU…';
     updateControls(state);
@@ -11461,7 +11491,7 @@ fn computeMain(
       const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
       session.context.configure({ device, format: canvasFormat, alphaMode: 'opaque', colorSpace: 'srgb' });
       session.sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
-      session.pipelines = await createPipelines(device, canvasFormat, preset.shaders);
+      session.pipelines = await createPipelines(device, canvasFormat, preset, state.secondPreset);
       if (state.session !== session) return;
       device.addEventListener('uncapturederror', event => stopCuNNy(state, session, event.error));
       device.lost.then(info => stopCuNNy(state, session, new Error(info.message || 'WebGPU 设备已断开')));
