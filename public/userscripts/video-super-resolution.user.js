@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.7
+// @version      0.7.0
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10529,16 +10529,21 @@ fn computeMain(
 
   const format = 'rgba16float';
   const workgroupSize = 8;
-  const presentation = `
-    @group(0) @binding(0) var linearSampler: sampler;
-    @group(0) @binding(1) var source: texture_2d<f32>;
-    @group(0) @binding(2) var enhancedLuma: texture_2d<f32>;
-
+  const reuseTileSize = 32;
+  const reuseAnchorInterval = 250;
+  const presentationVertex = `
     @vertex
     fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
       let points = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
       return vec4f(points[index], 0, 1);
     }
+  `;
+  const presentation = `
+    @group(0) @binding(0) var linearSampler: sampler;
+    @group(0) @binding(1) var source: texture_2d<f32>;
+    @group(0) @binding(2) var enhancedLuma: texture_2d<f32>;
+
+    ${presentationVertex}
 
     @fragment
     fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
@@ -10548,6 +10553,94 @@ fn computeMain(
       let improved = textureLoad(enhancedLuma, vec2i(position.xy), 0).r;
       // Keep the source chroma and replace only the BT.709 luma.
       return vec4f(clamp(rgb + vec3f(improved - y), vec3f(0), vec3f(1)), 1);
+    }
+  `;
+
+  const tileDifference = `
+    @group(0) @binding(0) var current: texture_2d<f32>;
+    @group(0) @binding(1) var anchor: texture_2d<f32>;
+    @group(0) @binding(2) var<storage, read_write> stableTiles: array<u32>;
+    var<workgroup> differences: array<vec3f, 64>;
+    const tileSize = ${reuseTileSize}u;
+    const halo = 4u;
+    const luma = vec3f(0.2126, 0.7152, 0.0722);
+
+    @compute @workgroup_size(8, 8)
+    fn classify(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u,
+                @builtin(local_invocation_index) lane: u32) {
+      let size = textureDimensions(current);
+      let tile = group.xy * tileSize;
+      let start = max(tile, vec2u(halo)) - vec2u(halo);
+      let end = min(size, tile + vec2u(tileSize + halo));
+      var total = 0.0;
+      var peak = 0.0;
+      var count = 0.0;
+      for (var y = start.y + local.y; y < end.y; y += 8u) {
+        for (var x = start.x + local.x; x < end.x; x += 8u) {
+          let p = vec2u(x, y);
+          let delta = abs(dot(textureLoad(current, p, 0).rgb - textureLoad(anchor, p, 0).rgb, luma));
+          total += delta;
+          peak = max(peak, delta);
+          count += 1.0;
+        }
+      }
+      differences[lane] = vec3f(total, peak, count);
+      workgroupBarrier();
+      for (var stride = 32u; stride > 0u; stride /= 2u) {
+        if (lane < stride) {
+          let a = differences[lane];
+          let b = differences[lane + stride];
+          differences[lane] = vec3f(a.x + b.x, max(a.y, b.y), a.z + b.z);
+        }
+        workgroupBarrier();
+      }
+      if (lane == 0u) {
+        let d = differences[0];
+        let stable = d.x <= d.z * (3.0 / 255.0) && d.y <= 20.0 / 255.0;
+        let columns = (size.x + tileSize - 1u) / tileSize;
+        stableTiles[group.y * columns + group.x] = select(0u, 1u, stable);
+      }
+    }
+  `;
+  const reusePresentation = `
+    @group(0) @binding(0) var linearSampler: sampler;
+    @group(0) @binding(1) var current: texture_2d<f32>;
+    @group(0) @binding(2) var anchor: texture_2d<f32>;
+    @group(0) @binding(3) var enhancedLuma: texture_2d<f32>;
+    @group(0) @binding(4) var<storage, read> stableTiles: array<u32>;
+    const tileSize = ${reuseTileSize}u;
+
+    ${presentationVertex}
+
+    fn stable(tile: vec2i, grid: vec2i) -> bool {
+      let coord = clamp(tile, vec2i(0), grid - 1);
+      return stableTiles[coord.y * grid.x + coord.x] != 0u;
+    }
+
+    @fragment
+    fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+      let size = textureDimensions(current);
+      let uv = position.xy / (2.0 * vec2f(size));
+      let rgb = textureSampleLevel(current, linearSampler, uv, 0.0).rgb;
+      let tile = vec2i(vec2u(position.xy) / (2u * tileSize));
+      let grid = vec2i((size + tileSize - 1u) / tileSize);
+      if (!stable(tile, grid)) {
+        return vec4f(rgb, 1);
+      }
+
+      // Fade the reused detail near edges shared with a changed tile.
+      let edge = position.xy * 0.5 - vec2f(tile) * f32(tileSize);
+      let blend = 4.0;
+      var weight = 1.0;
+      if (edge.x < blend && !stable(tile + vec2i(-1, 0), grid)) { weight = min(weight, edge.x / blend); }
+      if (edge.y < blend && !stable(tile + vec2i(0, -1), grid)) { weight = min(weight, edge.y / blend); }
+      let far = vec2f(f32(tileSize)) - edge;
+      if (far.x < blend && !stable(tile + vec2i(1, 0), grid)) { weight = min(weight, far.x / blend); }
+      if (far.y < blend && !stable(tile + vec2i(0, 1), grid)) { weight = min(weight, far.y / blend); }
+      let reference = textureSampleLevel(anchor, linearSampler, uv, 0.0).rgb;
+      let luma = dot(reference, vec3f(0.2126, 0.7152, 0.0722));
+      let detail = textureLoad(enhancedLuma, vec2i(position.xy), 0).r - luma;
+      return vec4f(clamp(rgb + vec3f(detail * weight), vec3f(0), vec3f(1)), 1);
     }
   `;
 
@@ -10585,6 +10678,40 @@ fn computeMain(
     });
   }
 
+  async function createReusePipelines(device, canvasFormat) {
+    const compare = device.createShaderModule({ code: tileDifference });
+    const shader = device.createShaderModule({ code: reusePresentation });
+    const [compute, render] = await Promise.all([
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module: compare, entryPoint: 'classify' } }),
+      device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: shader, entryPoint: 'vertexMain' },
+        fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: canvasFormat }] },
+      }),
+    ]);
+    return { compute, render };
+  }
+
+  function allocateFrameReuse({ device, sampler, frame, reusePipelines }) {
+    const { width, height, sourceView, enhancedView } = frame;
+    const columns = Math.ceil(width / reuseTileSize);
+    const rows = Math.ceil(height / reuseTileSize);
+    const maskSize = columns * rows * 4;
+    const current = device.createTexture({
+      size: [width, height], format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const mask = device.createBuffer({ size: maskSize, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const readback = device.createBuffer({ size: maskSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const currentView = current.createView();
+    return {
+      columns, rows, maskSize, current, mask, readback, nextRead: 0,
+      compare: bind(device, reusePipelines.compute, [currentView, sourceView, { buffer: mask }]),
+      present: bind(device, reusePipelines.render, [sampler, currentView, sourceView, enhancedView, { buffer: mask }]),
+      resources: [current, mask, readback],
+    };
+  }
+
   function allocateFrame(session, width, height) {
     const { device, sampler, pipelines, scales } = session;
     const limit = device.limits.maxTextureDimension2D;
@@ -10592,6 +10719,7 @@ fn computeMain(
       throw new Error('此分辨率的 2× 超出设备纹理尺寸上限');
     }
 
+    session.frame?.reuse?.resources.forEach(resource => resource.destroy());
     session.textures.forEach(texture => texture.destroy());
     session.textures = [];
 
@@ -10622,7 +10750,7 @@ fn computeMain(
       return bind(device, pipelines.compute[index], [...inputs, sampler, output]);
     });
     session.frame = {
-      width, height, source, groups,
+      width, height, source, sourceView, enhancedView: previous, groups,
       present: bind(device, pipelines.render, [sampler, sourceView, previous]),
     };
   }
@@ -10639,13 +10767,31 @@ fn computeMain(
       pass.dispatchWorkgroups(Math.ceil(width / workgroupSize), Math.ceil(height / workgroupSize));
       pass.end();
     }
+    encodePresentation(encoder, pipelines.render, present, targetView);
+    return encoder;
+  }
+
+  function encodePresentation(encoder, pipeline, group, targetView) {
     const output = encoder.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
     });
-    output.setPipeline(pipelines.render);
-    output.setBindGroup(0, present);
+    output.setPipeline(pipeline);
+    output.setBindGroup(0, group);
     output.draw(3);
     output.end();
+  }
+
+  function encodeReusedFrame({ device, frame, reusePipelines }, input, targetView, collectMask) {
+    const { width, height, reuse } = frame;
+    device.queue.copyExternalImageToTexture({ source: input }, { texture: reuse.current }, [width, height]);
+    const encoder = device.createCommandEncoder();
+    const compare = encoder.beginComputePass();
+    compare.setPipeline(reusePipelines.compute);
+    compare.setBindGroup(0, reuse.compare);
+    compare.dispatchWorkgroups(reuse.columns, reuse.rows);
+    compare.end();
+    encodePresentation(encoder, reusePipelines.render, reuse.present, targetView);
+    if (collectMask) encoder.copyBufferToBuffer(reuse.mask, 0, reuse.readback, 0, reuse.maskSize);
     return encoder;
   }
 
@@ -11288,7 +11434,49 @@ fn computeMain(
   }
 
   function resetSample(state, now = performance.now()) {
-    state.sample = { started: now, source: 0, completed: 0, skipped: 0, totalTime: 0 };
+    state.sample = {
+      started: now, source: 0, completed: 0, skipped: 0, totalTime: 0,
+      fullFrames: 0, fullTime: 0, mixedFrames: 0, mixedTime: 0, stableTiles: 0, measuredTiles: 0,
+    };
+  }
+
+  function readTileMask(state, session, frame, now) {
+    const { reuse } = frame;
+    reuse.reading = true;
+    reuse.nextRead = now + 500;
+    void reuse.readback.mapAsync(GPUMapMode.READ).then(() => {
+      try {
+        if (state.session !== session || session.frame !== frame) return;
+        const mask = new Uint32Array(reuse.readback.getMappedRange());
+        const sample = state.sample;
+        for (const stable of mask) sample.stableTiles += stable;
+        sample.measuredTiles += mask.length;
+      } finally {
+        reuse.readback.unmap();
+      }
+    }).catch(() => {
+      // Optional statistics can be discarded when the resolution or session changes.
+    }).finally(() => { reuse.reading = false; });
+  }
+
+  function logTileReuse(state, sample) {
+    if (!sample.fullFrames && !sample.mixedFrames) return;
+    const { video, preset } = state;
+    const meanMs = (time, frames) => frames ? Number((time / frames).toFixed(2)) : null;
+    console.info('[Video Super Resolution] Tile reuse', {
+      preset: preset.title,
+      resolution: `${video.videoWidth}×${video.videoHeight}`,
+      sourceFps: Number(state.sourceFps.toFixed(1)),
+      outputFps: state.outputFps === undefined ? null : Number(state.outputFps.toFixed(1)),
+      skippedFrames: sample.skipped,
+      fullFrames: sample.fullFrames,
+      fullMs: meanMs(sample.fullTime, sample.fullFrames),
+      mixedFrames: sample.mixedFrames,
+      mixedMs: meanMs(sample.mixedTime, sample.mixedFrames),
+      measuredTiles: sample.measuredTiles,
+      reusedTilePercent: sample.measuredTiles
+        ? Number((100 * sample.stableTiles / sample.measuredTiles).toFixed(1)) : null,
+    });
   }
 
   function samplePlayback(state) {
@@ -11306,6 +11494,7 @@ fn computeMain(
     if (state.session?.pipelines && sample.source) {
       addSample(state, sample.completed ? sample.totalTime / sample.completed : undefined,
         1000 / state.sourceFps, sample, state.outputFps);
+      if (state.session.reusePipelines) logTileReuse(state, sample);
     }
     resetSample(state, now);
     updateControls(state);
@@ -11335,8 +11524,12 @@ fn computeMain(
     if (state.session !== session || !pipelines || document.hidden || video.readyState < 2 ||
         video.webkitDisplayingFullscreen) return;
     if (session.busy) {
-      if (countForStats) state.sample.skipped += 1;
-      else session.redraw = true;
+      if (countForStats) {
+        state.sample.skipped += 1;
+        session.missedDuringFrame = true;
+      } else {
+        session.redraw = true;
+      }
       return;
     }
 
@@ -11352,15 +11545,40 @@ fn computeMain(
         session.canvas.width = width * 2;
         session.canvas.height = height * 2;
       }
-      const encoder = encodeFrame(session, video, context.getCurrentTexture().createView());
+      const frame = session.frame;
+      const mixed = Boolean(countForStats && session.reusePipelines && session.overloaded &&
+        frame.anchorTime !== undefined && started - frame.anchorTime < reuseAnchorInterval);
+      if (mixed) frame.reuse ??= allocateFrameReuse(session);
+      const collectMask = mixed && !frame.reuse.reading && started >= frame.reuse.nextRead;
+      const target = context.getCurrentTexture().createView();
+      const seekGeneration = state.seekGeneration;
+      const encoder = mixed ? encodeReusedFrame(session, video, target, collectMask) : encodeFrame(session, video, target);
       device.queue.submit([encoder.finish()]);
       session.busy = true;
+      session.missedDuringFrame = false;
+      if (collectMask) readTileMask(state, session, frame, started);
       device.queue.onSubmittedWorkDone().then(() => {
         if (state.session !== session) return;
         session.busy = false;
+        const now = performance.now();
+        const elapsed = now - started;
+        if (!mixed && state.seekGeneration === seekGeneration) {
+          frame.anchorTime = now;
+          if (countForStats) {
+            session.overloaded = session.missedDuringFrame || elapsed > 1000 / state.sourceFps;
+          }
+        }
         if (countForStats && !video.paused && !video.seeking && !document.hidden) {
-          state.sample.completed += 1;
-          state.sample.totalTime += performance.now() - started;
+          const sample = state.sample;
+          sample.completed += 1;
+          sample.totalTime += elapsed;
+          if (mixed) {
+            sample.mixedFrames += 1;
+            sample.mixedTime += elapsed;
+          } else {
+            sample.fullFrames += 1;
+            sample.fullTime += elapsed;
+          }
         }
         if (!session.presented && width === video.videoWidth && height === video.videoHeight) {
           session.presented = true;
@@ -11406,8 +11624,15 @@ fn computeMain(
       const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
       session.context.configure({ device, format: canvasFormat, alphaMode: 'opaque', colorSpace: 'srgb' });
       session.sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
-      session.pipelines = await createPipelines(device, canvasFormat, preset.shaders);
+      const [pipelines, reusePipelines] = await Promise.all([
+        createPipelines(device, canvasFormat, preset.shaders),
+        createReusePipelines(device, canvasFormat).catch(error => {
+          if (state.session === session) console.warn('[Video Super Resolution] Tile reuse unavailable', error);
+        }),
+      ]);
       if (state.session !== session) return;
+      session.pipelines = pipelines;
+      session.reusePipelines = reusePipelines;
       device.addEventListener('uncapturederror', event => stopCuNNy(state, session, event.error));
       device.lost.then(info => stopCuNNy(state, session, new Error(info.message || 'WebGPU 设备已断开')));
       syncLayout(state);
@@ -11423,6 +11648,7 @@ fn computeMain(
     state.output = state.outputFps = undefined;
     session.canvas?.remove();
     session.context?.unconfigure();
+    session.frame?.reuse?.resources.forEach(resource => resource.destroy());
     session.textures.forEach(texture => texture.destroy());
     session.device?.destroy();
     if (error) {
@@ -11599,6 +11825,10 @@ fn computeMain(
       video.addEventListener(name, () => {
         state.lastPresented = undefined;
         resetSample(state);
+        if (name === 'seeking') {
+          state.seekGeneration = (state.seekGeneration ?? 0) + 1;
+          if (state.session?.frame) state.session.frame.anchorTime = undefined;
+        }
         if (name === 'emptied') {
           state.sourceFps = undefined;
           state.performanceColor = undefined;
