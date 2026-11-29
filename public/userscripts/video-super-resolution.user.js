@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.7
+// @version      0.10.8
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2832,7 +2832,7 @@
         font: 600 13px/1 system-ui, sans-serif;
         opacity: 0; pointer-events: none;
       }
-      :host([data-visible]) .menu-button, :host([data-active-preset]) .menu-button, .menu-button:focus-visible {
+      :host([data-visible]) .menu-button, .menu-button:focus-visible {
         opacity: 1; pointer-events: auto;
       }
       .menu-button[aria-expanded="true"] { border-bottom-color: transparent; }
