@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.9.0
+// @version      0.9.1
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -11360,7 +11360,7 @@ fn computeMain(
       const selected = secondPreset ? `4× ${preset.title} → ${secondPreset.title}` : `2× ${preset.title}`;
       menuLabel += ` · ${selected} · ${label}`;
     }
-    controls.menuPreset.textContent = secondPreset ? '4×' : (active ? preset.title : '');
+    controls.menuPreset.textContent = active ? preset.title + (secondPreset ? '²' : '') : '';
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
