@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.7.0
+// @version      0.7.1
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10842,10 +10842,12 @@ fn computeMain(
     close: 'M4 4l8 8 M12 4l-8 8',
   };
   const performanceLabels = {
-    green: '跳过 0–2 帧',
-    orange: '跳过至少 3 帧，输出至少 24 fps',
-    red: '跳过至少 3 帧，输出低于 24 fps',
+    green: '输出比原视频少 2 fps 以内',
+    orange: '帧率下降超过 2 fps，输出至少 24 fps',
+    red: '帧率下降超过 2 fps，输出低于 24 fps',
   };
+  const mixedFramesPreference = 'playback/mixedFrames';
+  let mixedFramesEnabled = true;
   const tiers = ['720p', '1080p', 'above1080p'];
   const savedPresets = new Map();
   const preferenceChanges = new Map();
@@ -10930,8 +10932,8 @@ fn computeMain(
       .comparison-header h2 { margin: 0; font-size: 15px; }
       .comparison-tools { flex-wrap: wrap; }
       .comparison-tools output { min-width: 4ch; text-align: center; }
-      .comparison-filter { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-      .comparison-filter input { margin: 0; }
+      .panel-option, .comparison-filter { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .panel-option input, .comparison-filter input { margin: 0; }
       .comparison-grid {
         display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
       }
@@ -11322,6 +11324,12 @@ fn computeMain(
     const header = element(panel, 'div', 'panel-header');
     const heading = element(header, 'h2', '', 'Presets');
     heading.id = 'cunny-presets';
+    const mixedOption = element(header, 'label', 'panel-option');
+    mixedOption.title = '完整超分跟不上时，稳定区域复用参考帧的超分细节，变化区域用当前帧放大';
+    const mixedFrames = element(mixedOption, 'input');
+    mixedFrames.type = 'checkbox';
+    element(mixedOption, 'span', '', '插帧');
+    mixedFrames.addEventListener('change', () => setMixedFramesPreference(mixedFrames.checked));
     const compare = element(header, 'button', 'action', '对比');
     compare.type = 'button';
     compare.setAttribute('aria-haspopup', 'dialog');
@@ -11344,8 +11352,8 @@ fn computeMain(
     const bars = element(figure, 'div', 'bars');
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
-    element(figure, 'figcaption', '', '帧耗时 · 跳过 0–2 帧为绿色，至少 3 帧为橙色或红色');
-    state.controls = { host, menu, menuPath, menuPreset, panel, compare, buttons, stream, status, bars };
+    element(figure, 'figcaption', '', '帧耗时 · 输出比原视频少 2 fps 以内为绿色');
+    state.controls = { host, menu, menuPath, menuPreset, panel, mixedFrames, compare, buttons, stream, status, bars };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !panel.hidden && !state.controls.closeComparison) {
@@ -11397,6 +11405,7 @@ fn computeMain(
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
+    controls.mixedFrames.checked = mixedFramesEnabled;
     controls.compare.disabled = video.readyState < 2 || !video.videoWidth || !video.videoHeight;
     for (const [index, button] of controls.buttons.entries()) {
       button.disabled = !video.videoWidth;
@@ -11412,14 +11421,19 @@ fn computeMain(
     controls.status.toggleAttribute('data-error', Boolean(controls.comparisonError || state.failed));
   }
 
-  function addSample(state, average, budget, { source, skipped }, outputFps) {
+  function addSample(state, sample, seconds) {
     const { bars } = state.controls;
+    const { source, completed, skipped, totalTime, fullFrames, fullTime, mixedFrames, mixedTime } = sample;
+    const average = completed ? totalTime / completed : undefined;
+    const budget = 1000 * seconds / source;
+    const outputFps = completed / seconds;
+    const fpsLoss = Math.max(0, (source - completed) / seconds);
     const bar = document.createElement('span');
     bar.className = 'bar';
     let color;
-    if (skipped >= 3) {
+    if (fpsLoss > 2) {
       color = outputFps >= 24 ? 'orange' : 'red';
-    } else if (average !== undefined || skipped > 0) {
+    } else if (completed || skipped) {
       color = 'green';
     }
     state.performanceColor = color;
@@ -11427,10 +11441,22 @@ fn computeMain(
     bar.style.height = `${Math.min(100, Math.max(8, (average ?? budget) / budget * 50))}%`;
     const skippedPercent = (100 * skipped / source).toFixed(1);
     const frameTime = average === undefined ? '无完成帧' : average.toFixed(1) + ' ms / 帧';
-    bar.title = `${frameTime} · 预算 ${budget.toFixed(1)} ms · 总计 ${source} 帧 · 跳过 ${skipped} 帧 (${skippedPercent}%)`;
+    const pathTime = (count, time) => count ? ` · ${(time / count).toFixed(1)} ms / 帧` : '';
+    const reuse = sampleReusePercent(sample);
+    const reuseLabel = reuse === null ? '' : ` · 复用 ${reuse.toFixed(1)}% 的抽样块`;
+    bar.title = [
+      `${frameTime} · 预算 ${budget.toFixed(1)} ms · 总计 ${source} 帧 · 跳过 ${skipped} 帧 (${skippedPercent}%)`,
+      `原视频 ${(source / seconds).toFixed(1)} fps · 输出 ${outputFps.toFixed(1)} fps · 少 ${fpsLoss.toFixed(1)} fps`,
+      `完整超分 ${fullFrames} 帧${pathTime(fullFrames, fullTime)}`,
+      `插帧 ${mixedFrames} 帧${pathTime(mixedFrames, mixedTime)}${reuseLabel}`,
+    ].join('\n');
     bars.append(bar);
     if (bars.childElementCount > historyLength) bars.firstElementChild.remove();
     bars.setAttribute('aria-label', '最近两秒：' + bar.title);
+  }
+
+  function sampleReusePercent({ stableTiles, measuredTiles }) {
+    return measuredTiles ? 100 * stableTiles / measuredTiles : null;
   }
 
   function resetSample(state, now = performance.now()) {
@@ -11462,6 +11488,7 @@ fn computeMain(
   function logTileReuse(state, sample) {
     if (!sample.fullFrames && !sample.mixedFrames) return;
     const { video, preset } = state;
+    const reuse = sampleReusePercent(sample);
     const meanMs = (time, frames) => frames ? Number((time / frames).toFixed(2)) : null;
     console.info('[Video Super Resolution] Tile reuse', {
       preset: preset.title,
@@ -11474,8 +11501,7 @@ fn computeMain(
       mixedFrames: sample.mixedFrames,
       mixedMs: meanMs(sample.mixedTime, sample.mixedFrames),
       measuredTiles: sample.measuredTiles,
-      reusedTilePercent: sample.measuredTiles
-        ? Number((100 * sample.stableTiles / sample.measuredTiles).toFixed(1)) : null,
+      reusedTilePercent: reuse === null ? null : Number(reuse.toFixed(1)),
     });
   }
 
@@ -11492,8 +11518,7 @@ fn computeMain(
     state.sourceFps = sample.source / seconds;
     state.outputFps = state.output ? sample.completed / seconds : undefined;
     if (state.session?.pipelines && sample.source) {
-      addSample(state, sample.completed ? sample.totalTime / sample.completed : undefined,
-        1000 / state.sourceFps, sample, state.outputFps);
+      addSample(state, sample, seconds);
       if (state.session.reusePipelines) logTileReuse(state, sample);
     }
     resetSample(state, now);
@@ -11546,7 +11571,7 @@ fn computeMain(
         session.canvas.height = height * 2;
       }
       const frame = session.frame;
-      const mixed = Boolean(countForStats && session.reusePipelines && session.overloaded &&
+      const mixed = Boolean(mixedFramesEnabled && countForStats && session.reusePipelines && session.overloaded &&
         frame.anchorTime !== undefined && started - frame.anchorTime < reuseAnchorInterval);
       if (mixed) frame.reuse ??= allocateFrameReuse(session);
       const collectMask = mixed && !frame.reuse.reading && started >= frame.reuse.nextRead;
@@ -11695,21 +11720,41 @@ fn computeMain(
     for (const other of videos.values()) {
       if (other !== state) applySavedPreset(other);
     }
-    if (typeof GM !== 'undefined') {
-      preferenceWrite = preferenceWrite
-        .then(() => GM.setValue(`preset/${tier}`, preset.id))
-        .catch(error => console.warn('[CuNNy fast DS] 无法保存预设', error));
-    }
+    savePreference(`preset/${tier}`, preset.id);
   }
 
-  async function loadSavedPresets() {
+  function applyMixedFramesPreference(enabled) {
+    mixedFramesEnabled = enabled;
+    videos.forEach(updateControls);
+  }
+
+  function setMixedFramesPreference(enabled) {
+    preferenceChanges.set(mixedFramesPreference, (preferenceChanges.get(mixedFramesPreference) ?? 0) + 1);
+    applyMixedFramesPreference(enabled);
+    savePreference(mixedFramesPreference, enabled);
+  }
+
+  function savePreference(key, value) {
+    if (typeof GM === 'undefined') return;
+    preferenceWrite = preferenceWrite
+      .then(() => GM.setValue(key, value))
+      .catch(error => console.warn('[Video Super Resolution] 无法保存设置', error));
+  }
+
+  async function loadPreferences() {
     if (typeof GM === 'undefined') return;
     const load = ++preferenceLoad;
     const observedChanges = new Map(preferenceChanges);
     try {
       await preferenceWrite;
-      const ids = await Promise.all(tiers.map(tier => GM.getValue(`preset/${tier}`, 'off')));
+      const [enabled, ...ids] = await Promise.all([
+        GM.getValue(mixedFramesPreference, true),
+        ...tiers.map(tier => GM.getValue(`preset/${tier}`, 'off')),
+      ]);
       if (load !== preferenceLoad) return;
+      if (observedChanges.get(mixedFramesPreference) === preferenceChanges.get(mixedFramesPreference)) {
+        applyMixedFramesPreference(enabled !== false);
+      }
       tiers.forEach((tier, index) => {
         if (observedChanges.get(tier) === preferenceChanges.get(tier)) {
           savedPresets.set(tier, presets.find(preset => preset.id === ids[index]) ?? presets[0]);
@@ -11717,7 +11762,7 @@ fn computeMain(
       });
       videos.forEach(applySavedPreset);
     } catch (error) {
-      console.warn('[CuNNy fast DS] 无法读取预设', error);
+      console.warn('[Video Super Resolution] 无法读取设置', error);
     }
   }
 
@@ -11879,7 +11924,7 @@ fn computeMain(
   window.addEventListener('scroll', scheduleLayout, { capture: true, passive: true });
   document.addEventListener('fullscreenchange', scheduleLayout);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void loadSavedPresets();
+    if (!document.hidden) void loadPreferences();
     for (const state of videos.values()) {
       state.lastPresented = undefined;
       resetSample(state);
@@ -11902,5 +11947,5 @@ fn computeMain(
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.querySelectorAll('video').forEach(observeVideo);
-  void loadSavedPresets();
+  void loadPreferences();
 })();
