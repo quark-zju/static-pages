@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.6.4
+// @version      0.6.5
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -10787,6 +10787,8 @@ fn computeMain(
       .comparison-header h2 { margin: 0; font-size: 15px; }
       .comparison-tools { flex-wrap: wrap; }
       .comparison-tools output { min-width: 4ch; text-align: center; }
+      .comparison-filter { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .comparison-filter input { margin: 0; }
       .comparison-grid {
         display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
       }
@@ -10909,6 +10911,10 @@ fn computeMain(
     const zoomLabel = element(tools, 'output');
     const zoomIn = comparisonButton(tools, '+', '放大画面');
     const reset = comparisonButton(tools, '重置', '重置缩放和平移');
+    const filter = element(tools, 'label', 'comparison-filter');
+    const nearestNeighbor = element(filter, 'input');
+    nearestNeighbor.type = 'checkbox';
+    element(filter, 'span', '', '最近邻');
     const add = comparisonButton(tools, '+ 添加栏', '添加预设对比栏');
     const close = comparisonButton(tools, '×', '关闭对比');
     close.autofocus = true;
@@ -10952,7 +10958,7 @@ fn computeMain(
         context.resetTransform();
         context.clearRect(0, 0, width, height);
         if (!image) continue;
-        context.imageSmoothingEnabled = false;
+        context.imageSmoothingEnabled = !nearestNeighbor.checked;
         context.drawImage(image,
           Math.round(width / 2 - centerX * imageWidth), Math.round(height / 2 - centerY * imageHeight),
           imageWidth, imageHeight);
@@ -11084,6 +11090,7 @@ fn computeMain(
     });
     zoomOut.addEventListener('click', () => changeZoom(0.5));
     zoomIn.addEventListener('click', () => changeZoom(2));
+    nearestNeighbor.addEventListener('change', redraw);
     reset.addEventListener('click', () => {
       zoom = comparisonDefaultZoom;
       centerX = centerY = 0.5;
