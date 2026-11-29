@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.2
+// @version      0.10.3
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2816,6 +2816,7 @@
   let layoutRequest = 0;
   let pointerEvents;
   let watchResize = false;
+  let pixelRatioQuery;
 
   const controlsStyles = new CSSStyleSheet();
   controlsStyles.replaceSync(`
@@ -2842,6 +2843,7 @@
       .menu-preset[data-two-presets] { position: absolute; inset: 0; }
       .menu-preset[data-two-presets] .menu-first-preset { position: absolute; bottom: 2px; left: 4px; }
       .menu-second-preset { position: absolute; top: 2px; right: 4px; }
+      .menu-preset [data-skipped] { opacity: .45; filter: blur(.25px); }
       [data-performance="green"] { --performance-color: #3fb950; }
       [data-performance="orange"] { --performance-color: #efa653; }
       [data-performance="red"] { --performance-color: #fa827d; }
@@ -2866,7 +2868,7 @@
       }
       .action:disabled { opacity: .45; cursor: default; }
       .presets { display: flex; align-items: stretch; border: 1px solid #45536a; }
-      .presets + .presets { margin-top: 4px; }
+      .presets + .presets { border-top: 0; }
       .preset-scale { flex: 0 0 28px; align-self: center; text-align: center; }
       .preset {
         flex: 1 1 0; min-width: 0; margin: 0; background: #222d40;
@@ -3343,13 +3345,13 @@
     const stream = element(panel, 'p', 'stream');
     const status = element(panel, 'p', 'status');
     status.setAttribute('role', 'status');
-    const figure = element(panel, 'figure', 'chart');
-    const bars = element(figure, 'div', 'bars');
+    const chart = element(panel, 'figure', 'chart');
+    const bars = element(chart, 'div', 'bars');
     bars.setAttribute('role', 'img');
     bars.setAttribute('aria-label', '暂无性能样本');
-    element(figure, 'figcaption', '', 'GPU 帧耗时 / 完成率 · 帧率损失不超过 10% 为绿色');
+    element(chart, 'figcaption', '', 'GPU 帧耗时 / 完成率 · 帧率损失不超过 10% 为绿色');
     state.controls = {
-      host, menu, menuPath, menuPreset, menuFirstPreset, menuSecondPreset, panel, compare, buttons, stream, status, bars,
+      host, menu, menuPath, menuPreset, menuFirstPreset, menuSecondPreset, panel, compare, buttons, stream, status, chart, bars,
     };
     menu.addEventListener('click', () => setPanelOpen(state, panel.hidden));
     shadow.addEventListener('keydown', event => {
@@ -3388,17 +3390,23 @@
 
   function updateControls(state) {
     if (!state.controls) return;
-    const { video, preset, secondPreset, sourceFps, outputFps, output, controls } = state;
+    const { video, preset, secondPreset, stages, sourceFps, outputFps, output, controls } = state;
     const active = Boolean(preset.start);
+    const skipped = active && stages === 0;
+    const secondSkipped = Boolean(secondPreset) && stages < 2;
+    controls.chart.hidden = skipped;
     controls.host.toggleAttribute('data-active-preset', active);
     let menuLabel = '视频超分';
     let color;
     if (active) {
-      color = state.failed ? 'red' : state.performanceColor;
-      const label = state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
+      if (!skipped) color = state.failed ? 'red' : state.performanceColor;
+      const label = skipped ? '超分已跳过' : state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
       const selected = secondPreset ? `4× ${preset.title} → ${secondPreset.title}` : `2× ${preset.title}`;
       menuLabel += ` · ${selected} · ${label}`;
+      if (secondSkipped && !skipped) menuLabel += ' · 4× 已跳过';
     }
+    controls.menuFirstPreset.toggleAttribute('data-skipped', skipped);
+    controls.menuSecondPreset.toggleAttribute('data-skipped', secondSkipped);
     controls.menuPreset.toggleAttribute('data-two-presets', Boolean(secondPreset));
     controls.menuFirstPreset.textContent = active ? preset.title : '';
     controls.menuSecondPreset.textContent = secondPreset?.title ?? '';
@@ -3417,7 +3425,8 @@
     const fps = value => value === undefined ? '—' : value.toFixed(value >= 10 || value === 0 ? 0 : 1);
     const source = video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : '—';
     const enhanced = output ? `${output.width}×${output.height} @ ${fps(outputFps)} fps` : '—';
-    controls.stream.textContent = `${source} @ ${fps(sourceFps)} fps → ${preset.start ? enhanced : 'Off'}`;
+    controls.stream.textContent = skipped ? `${source} → Skipped`
+      : `${source} @ ${fps(sourceFps)} fps → ${active ? enhanced : 'Off'}`;
     const message = controls.comparisonError || state.message;
     controls.status.textContent = message || '';
     controls.status.hidden = !message;
@@ -3461,6 +3470,9 @@
   }
 
   function samplePlayback(state) {
+    // Catch pixel-ratio changes that arrive without a media-query event while paused.
+    if (pixelRatioQuery && !pixelRatioQuery.matches) watchPixelRatio();
+    if (state.preset.start && state.stages === 0) return;
     const sample = state.sample;
     const now = performance.now();
     if (!state.controls || state.video.paused || state.video.seeking || document.hidden ||
@@ -3625,7 +3637,8 @@
   }
 
   async function startCuNNy(state) {
-    const { video, preset, secondPreset } = state;
+    const { video, preset } = state;
+    const secondPreset = state.stages === 2 ? state.secondPreset : undefined;
     const session = { textures: [], inFlight: 0 };
     state.session = session;
     state.message = '正在启动 WebGPU…';
@@ -3751,8 +3764,33 @@
     }
   }
 
+  function stageCount({ video, rect, preset, secondPreset }) {
+    if (!preset.start) return 0;
+    const { videoWidth, videoHeight } = video;
+    if (rect && videoWidth && videoHeight) {
+      const width = rect.width * devicePixelRatio;
+      const height = rect.height * devicePixelRatio;
+      if (videoWidth >= width && videoHeight >= height) return 0;
+      if (videoWidth * 2 >= width && videoHeight * 2 >= height) return 1;
+    }
+    return secondPreset ? 2 : 1;
+  }
+
   function maybeStart(state) {
-    if (state.controls && state.preset.start && !state.session && !state.failed &&
+    if (!state.controls) return;
+    const stages = stageCount(state);
+    if (stages !== state.stages) {
+      state.stages = stages;
+      state.lastPresented = undefined;
+      state.failed = false;
+      state.performanceColor = undefined;
+      state.message = '';
+      if (!stages) state.sourceFps = undefined;
+      resetSample(state);
+      if (state.session) stopCuNNy(state);
+      else updateControls(state);
+    }
+    if (stages && !state.session && !state.failed &&
         state.video.readyState >= 2 && !document.hidden && !state.video.webkitDisplayingFullscreen) {
       void state.preset.start(state);
     }
@@ -3762,6 +3800,7 @@
     const { video } = state;
     state.preset = presets[0];
     state.secondPreset = undefined;
+    state.stages = 0;
     state.failed = false;
     state.performanceColor = undefined;
     state.message = '';
@@ -3771,10 +3810,11 @@
       if (!state.controls) return;
       state.callback = video.requestVideoFrameCallback(frame);
       if (video.paused || video.seeking || document.hidden || video.webkitDisplayingFullscreen) return;
+      maybeStart(state);
+      if (state.preset.start && state.stages === 0) return;
       const delta = metadata.presentedFrames - (state.lastPresented ?? metadata.presentedFrames - 1);
       state.lastPresented = metadata.presentedFrames;
       state.sample.source += Math.max(1, delta);
-      maybeStart(state);
       if (state.session?.pipelines) {
         state.sample.skipped += Math.max(0, delta - 1);
         renderFrame(state, state.session, true);
@@ -3837,6 +3877,13 @@
   const resizeObserver = new ResizeObserver(scheduleLayout);
   const intersectionObserver = new IntersectionObserver(scheduleLayout);
 
+  function watchPixelRatio() {
+    pixelRatioQuery?.removeEventListener('change', watchPixelRatio);
+    pixelRatioQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+    pixelRatioQuery.addEventListener('change', watchPixelRatio);
+    scheduleLayout();
+  }
+
   function observeVideo(video) {
     if (videos.has(video)) return;
     const events = new AbortController();
@@ -3844,6 +3891,7 @@
     videos.set(video, state);
     if (!watchResize) {
       window.addEventListener('resize', scheduleLayout);
+      watchPixelRatio();
       watchResize = true;
     }
     resizeObserver.observe(video);
@@ -3852,8 +3900,8 @@
     const refresh = () => {
       scheduleLayout();
       applySavedPreset(state);
-      updateControls(state);
       maybeStart(state);
+      updateControls(state);
       if (state.session) renderFrame(state, state.session);
     };
     for (const name of ['loadedmetadata', 'loadeddata', 'resize', 'seeked', 'play', 'webkitbeginfullscreen', 'webkitendfullscreen']) {
@@ -3867,6 +3915,7 @@
           state.sourceFps = undefined;
           state.performanceColor = undefined;
           stopCuNNy(state);
+          maybeStart(state);
           updateControls(state);
         }
       }, options);
@@ -3910,6 +3959,8 @@
   function syncPageListeners(hasControls) {
     if (watchResize && !videos.size) {
       window.removeEventListener('resize', scheduleLayout);
+      pixelRatioQuery?.removeEventListener('change', watchPixelRatio);
+      pixelRatioQuery = undefined;
       watchResize = false;
     }
     if (hasControls) {
