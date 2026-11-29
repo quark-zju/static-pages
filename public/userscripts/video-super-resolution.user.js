@@ -2803,6 +2803,8 @@
   let preferenceWrite = Promise.resolve();
   const videos = new Map();
   let layoutRequest = 0;
+  let pointerEvents;
+  let watchResize = false;
 
   const controlsStyles = new CSSStyleSheet();
   controlsStyles.replaceSync(`
@@ -3471,21 +3473,31 @@
     if (canvas.hidden !== hidden) canvas.hidden = hidden;
   }
 
-  function syncLayout(state) {
+  function syncLayout(state, style = getComputedStyle(state.video)) {
     const { video, controls, session, rect } = state;
     const top = Math.min(Math.max(0, rect.top) + menuTopOffset, rect.bottom - 28);
-    controls.host.style.top = `${Math.max(0, top)}px`;
-    controls.host.style.right = `${Math.max(menuRightInset, innerWidth - rect.right + menuRightInset)}px`;
+    const right = Math.max(menuRightInset, innerWidth - rect.right + menuRightInset);
+    if (controls.top !== top) {
+      controls.host.style.top = `${Math.max(0, top)}px`;
+      controls.top = top;
+    }
+    if (controls.right !== right) {
+      controls.host.style.right = `${right}px`;
+      controls.right = right;
+    }
     if (controls.host.parentNode !== video.parentNode) video.after(controls.host);
     if (!session?.canvas) return;
     const { canvas } = session;
     if (canvas.parentNode !== video.parentNode) video.after(canvas);
-    const style = getComputedStyle(video);
-    Object.assign(canvas.style, {
+    const { objectFit, objectPosition, borderRadius } = style;
+    const layout = {
       left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`,
-      height: `${rect.height}px`, objectFit: style.objectFit, objectPosition: style.objectPosition,
-      borderRadius: style.borderRadius,
-    });
+      height: `${rect.height}px`, objectFit, objectPosition, borderRadius,
+    };
+    for (const property in layout) {
+      if (session.layout?.[property] !== layout[property]) canvas.style[property] = layout[property];
+    }
+    session.layout = layout;
     canvasVisibility(state, session);
   }
 
@@ -3777,6 +3789,7 @@
 
   function updateLayout() {
     layoutRequest = 0;
+    let hasControls = false;
     for (const [video, state] of videos) {
       if (!video.isConnected) {
         removeControls(state);
@@ -3790,18 +3803,20 @@
       const inView = rect.right > 0 && rect.bottom > 0 && rect.left < innerWidth && rect.top < innerHeight;
       // Layout can round a CSS width of 40vw down by a fraction of a pixel.
       const wideEnough = rect.width + 1 / 64 >= innerWidth * minimumVideoWidth;
-      const visible = wideEnough && rect.height > 0 && inView &&
-        !video.webkitDisplayingFullscreen && getComputedStyle(video).visibility === 'visible';
-      if (!visible) {
+      const style = wideEnough && rect.height > 0 && inView && !video.webkitDisplayingFullscreen
+        ? getComputedStyle(video) : undefined;
+      if (style?.visibility !== 'visible') {
         removeControls(state);
         continue;
       }
       state.rect = rect;
       if (!state.controls) startControls(state);
-      syncLayout(state);
+      hasControls = true;
+      syncLayout(state, style);
       applySavedPreset(state);
       maybeStart(state);
     }
+    syncPageListeners(hasControls);
   }
 
   function scheduleLayout() {
@@ -3816,6 +3831,10 @@
     const events = new AbortController();
     const state = { video, events, preset: presets[0] };
     videos.set(video, state);
+    if (!watchResize) {
+      window.addEventListener('resize', scheduleLayout);
+      watchResize = true;
+    }
     resizeObserver.observe(video);
     intersectionObserver.observe(video);
     const options = { signal: events.signal };
@@ -3857,9 +3876,10 @@
   }
 
   function handlePointer(event) {
+    const path = event.composedPath();
     for (const state of videos.values()) {
       if (!state.controls) continue;
-      const insideControls = event.composedPath().includes(state.controls.host);
+      const insideControls = path.includes(state.controls.host);
       if (event.type === 'pointermove' && event.pointerType !== 'touch') {
         state.hover = insideControls || overMenuCorner(state, event);
         updateControlVisibility(state);
@@ -3876,11 +3896,25 @@
     }
   }
 
-  for (const name of ['pointermove', 'pointerout', 'pointerdown', 'pointerup']) {
-    document.addEventListener(name, handlePointer, { capture: true, passive: true });
+  function syncPageListeners(hasControls) {
+    if (watchResize && !videos.size) {
+      window.removeEventListener('resize', scheduleLayout);
+      watchResize = false;
+    }
+    if (hasControls) {
+      if (pointerEvents) return;
+      pointerEvents = new AbortController();
+      const options = { capture: true, passive: true, signal: pointerEvents.signal };
+      for (const name of ['pointermove', 'pointerout', 'pointerdown', 'pointerup']) {
+        document.addEventListener(name, handlePointer, options);
+      }
+      window.addEventListener('scroll', scheduleLayout, options);
+    } else if (pointerEvents) {
+      pointerEvents.abort();
+      pointerEvents = undefined;
+    }
   }
-  window.addEventListener('resize', scheduleLayout);
-  window.addEventListener('scroll', scheduleLayout, { capture: true, passive: true });
+
   document.addEventListener('fullscreenchange', scheduleLayout);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void loadSavedPresets();
@@ -3891,18 +3925,53 @@
     }
     scheduleLayout();
   });
+  for (const name of ['loadedmetadata', 'play']) {
+    document.addEventListener(name, event => {
+      if (event.target instanceof HTMLVideoElement) observeVideo(event.target);
+    }, true);
+  }
+
+  // Insertion also covers paused videos that loaded their metadata while detached.
+  const addedRoots = new Set();
+  let mutationRequest = 0;
+  let checkRemovals = false;
+  function flushVideoMutations() {
+    mutationRequest = 0;
+    for (const node of addedRoots) {
+      if (!node.isConnected) continue;
+      let parent = node.parentElement;
+      while (parent && !addedRoots.has(parent)) parent = parent.parentElement;
+      if (parent) continue;
+      if (node instanceof HTMLVideoElement) observeVideo(node);
+      if (node.firstElementChild) node.querySelectorAll('video').forEach(observeVideo);
+    }
+    addedRoots.clear();
+    if (checkRemovals) {
+      checkRemovals = false;
+      for (const { video, controls, session } of videos.values()) {
+        if (!video.isConnected || (controls && controls.host.parentNode !== video.parentNode) ||
+            (session?.canvas && session.canvas.parentNode !== video.parentNode)) {
+          scheduleLayout();
+          break;
+        }
+      }
+    }
+  }
+
   new MutationObserver(records => {
-    let removed = false;
     for (const record of records) {
       for (const node of record.addedNodes) {
-        if (node instanceof HTMLVideoElement) observeVideo(node);
-        else if (node instanceof Element) node.querySelectorAll('video').forEach(observeVideo);
+        if (node instanceof HTMLVideoElement || node.firstElementChild) addedRoots.add(node);
       }
-      removed ||= record.removedNodes.length > 0;
+      checkRemovals ||= videos.size > 0 && record.removedNodes.length > 0;
     }
-    if (removed && [...videos.values()].some(state =>
-      !state.video.isConnected || (state.controls && state.controls.host.parentNode !== state.video.parentNode))) {
-      scheduleLayout();
+    if (!addedRoots.size && !checkRemovals) return;
+    if (document.hidden) {
+      // A background tab may not receive animation frames.
+      cancelAnimationFrame(mutationRequest);
+      flushVideoMutations();
+    } else if (!mutationRequest) {
+      mutationRequest = requestAnimationFrame(flushVideoMutations);
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
   document.querySelectorAll('video').forEach(observeVideo);
