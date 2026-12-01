@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.11
+// @version      0.10.12
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3398,10 +3398,11 @@
     let color;
     if (active) {
       if (!skipped) color = state.failed ? 'red' : state.performanceColor;
-      const label = skipped ? '超分已跳过' : state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
+      const label = skipped ? '原视频分辨率已满足显示尺寸，无需超分'
+        : state.failed ? '超分不可用' : (performanceLabels[color] ?? '暂无性能样本');
       const selected = secondPreset ? `${preset.title} → ${secondPreset.title}` : preset.title;
       menuLabel += ` · ${selected} · ${label}`;
-      if (secondSkipped && !skipped) menuLabel += ' · 第二步已跳过';
+      if (secondSkipped && !skipped) menuLabel += ' · 2× 超分已满足显示尺寸，无需 4× 超分';
     }
     controls.menuScale.textContent = active ? `${2 ** stages}x` : '';
     controls.menu.dataset.performance = color ?? '';
