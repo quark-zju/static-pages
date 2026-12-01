@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.12
+// @version      0.10.13
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2866,7 +2866,12 @@
       .action:disabled { opacity: .45; cursor: default; }
       .presets { display: flex; align-items: stretch; border: 1px solid #45536a; }
       .presets + .presets { border-top: 0; }
-      .preset-scale { flex: 0 0 28px; align-self: center; text-align: center; }
+      .preset-scale { flex: 0 0 40px; display: flex; align-items: center; justify-content: center; gap: 3px; }
+      .preset-help {
+        display: grid; place-items: center; box-sizing: border-box; width: 13px; height: 13px;
+        border: 1px solid currentColor; border-radius: 50%; color: #bac7db;
+        font-size: 10px; line-height: 1; cursor: help;
+      }
       .preset {
         flex: 1 1 0; min-width: 0; margin: 0; background: #222d40;
         border: 0; border-left: 1px solid #45536a; padding: 4px; font-weight: 600;
@@ -3320,17 +3325,31 @@
     compare.type = 'button';
     compare.setAttribute('aria-haspopup', 'dialog');
     compare.addEventListener('click', () => openComparison(state));
-    const buttons = [2, 4].map((scale, rowIndex) => {
+    const buttons = [
+      ['2x', [
+        '在这里选择 2× 超分算法。',
+        '数字越大，画质越高，也越需要算力。',
+        '一般选 2–3 档，效果就已经比较好。',
+        '若原视频分辨率已满足显示尺寸，则自动跳过。',
+      ]],
+      ['4x', [
+        '在上方 2× 超分的基础上再执行一次 2×，达到总计 4× 的效果。',
+        '若原视频分辨率已满足显示尺寸，则自动跳过超分。',
+        '若 2× 超分已满足显示尺寸，则自动跳过第二步。',
+      ]],
+    ].map(([scale, helpLines], rowIndex) => {
       const choices = element(panel, 'div', 'presets');
       choices.setAttribute('role', 'group');
-      choices.setAttribute('aria-label', `${scale}x`);
-      element(choices, 'span', 'preset-scale', `${scale}x`);
+      choices.setAttribute('aria-label', scale);
+      const label = element(choices, 'span', 'preset-scale', scale);
+      const help = element(label, 'span', 'preset-help', '?');
+      help.title = helpLines.join('\n');
+      help.setAttribute('role', 'img');
+      help.setAttribute('aria-label', helpLines.join(' '));
       return presets.map(preset => {
         const button = element(choices, 'button', 'preset', preset.title);
         button.type = 'button';
-        button.title = rowIndex
-          ? (preset.start ? preset.description.replace(' · 2×', ' · 4×') : '仅使用 2× 超分')
-          : preset.description;
+        button.title = rowIndex && !preset.start ? '仅使用 2× 超分' : preset.description;
         button.setAttribute('aria-label', `${preset.title} · ${button.title}`);
         button.addEventListener('click', () => {
           if (rowIndex) selectPreset(state, state.preset, preset);
