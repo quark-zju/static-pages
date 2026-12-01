@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.10
+// @version      0.10.11
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2789,7 +2789,7 @@
     },
   ];
   const sampleInterval = 2000;
-  const menuHideDelay = 5000;
+  const touchMenuHideDelay = 5000;
   const historyLength = 37; // 36 full bars and one partially visible bar at maximum panel width.
   const minimumVideoWidth = 0.4;
   const menuSize = 28;
@@ -3372,20 +3372,18 @@
 
   function updateControlVisibility(state, touch = false) {
     const { host, panel } = state.controls;
-    const hovered = hoverPointer && overMenuCorner(state, hoverPointer);
-    if (hovered || !panel.hidden || touch) {
-      if (state.hideTimer !== undefined) {
-        clearTimeout(state.hideTimer);
-        state.hideTimer = undefined;
-      }
-      host.toggleAttribute('data-visible', true);
+    if (state.touchHideTimer !== undefined && (hoverPointer || !panel.hidden || touch)) {
+      clearTimeout(state.touchHideTimer);
+      state.touchHideTimer = undefined;
     }
-    if (!hovered && panel.hidden && host.hasAttribute('data-visible') && state.hideTimer === undefined) {
-      state.hideTimer = setTimeout(() => {
-        state.hideTimer = undefined;
-        host.removeAttribute('data-visible');
-      }, menuHideDelay);
+    if (touch && panel.hidden) {
+      state.touchHideTimer = setTimeout(() => {
+        state.touchHideTimer = undefined;
+        updateControlVisibility(state);
+      }, touchMenuHideDelay);
     }
+    const hovered = !!hoverPointer && overMenuCorner(state, hoverPointer);
+    host.toggleAttribute('data-visible', hovered || !panel.hidden || state.touchHideTimer !== undefined);
   }
 
   function updateControls(state) {
@@ -3826,11 +3824,11 @@
     state.controls.closeComparison?.();
     stopCuNNy(state);
     clearInterval(state.timer);
-    clearTimeout(state.hideTimer);
+    clearTimeout(state.touchHideTimer);
     if (state.callback !== undefined) state.video.cancelVideoFrameCallback(state.callback);
     state.controls.host.remove();
     state.controls = undefined;
-    state.hideTimer = undefined;
+    state.touchHideTimer = undefined;
     state.lastPresented = state.sourceFps = state.outputFps = undefined;
   }
 
