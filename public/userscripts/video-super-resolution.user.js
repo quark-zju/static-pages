@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.14
+// @version      0.10.15
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2776,15 +2776,15 @@
       model: packedModels.fast,
     },
     {
-      id: 'cunny-4x12-ds-f16', title: '3', description: 'CuNNy 4x12 DS · 2× · f16', start: startCuNNy,
+      id: 'cunny-4x12-ds-f16', title: '3', description: 'CuNNy 4×12 DS · 2× · f16', start: startCuNNy,
       model: packedModels.quality,
     },
     {
-      id: 'cunny-4x24-ds-f16', title: '4', description: 'CuNNy 4x24 DS · 2× · f16', start: startCuNNy,
+      id: 'cunny-4x24-ds-f16', title: '4', description: 'CuNNy 4×24 DS · 2× · f16', start: startCuNNy,
       model: packedModels.ds4x24,
     },
     {
-      id: 'cunny-8x32-ds-f16', title: '5', description: 'CuNNy 8x32 DS · 2× · f16', start: startCuNNy,
+      id: 'cunny-8x32-ds-f16', title: '5', description: 'CuNNy 8×32 DS · 2× · f16', start: startCuNNy,
       model: packedModels.ds8x32,
     },
   ];
@@ -3216,8 +3216,8 @@
       bindView(view);
       if (preset) {
         const selectors = element(heading, 'div', 'comparison-presets');
-        const first = addPresetSelect(selectors, '2x', models, preset);
-        const second = addPresetSelect(selectors, '4x', presets, secondPreset ?? presets[0]);
+        const first = addPresetSelect(selectors, '2×', models, preset);
+        const second = addPresetSelect(selectors, '4×', presets, secondPreset ?? presets[0]);
         const update = () => {
           const firstModel = models[first.selectedIndex];
           const firstLevel = presets.indexOf(firstModel);
@@ -3326,13 +3326,13 @@
     compare.setAttribute('aria-haspopup', 'dialog');
     compare.addEventListener('click', () => openComparison(state));
     const buttons = [
-      ['2x', [
+      ['2×', [
         '在这里选择 2× 超分算法。',
         '数字越大，画质越高，也越需要算力。',
         '一般选 2–3 档，效果就已经比较好。',
         '若原视频分辨率已满足显示尺寸，则自动跳过。',
       ]],
-      ['4x', [
+      ['4×', [
         '在上方 2× 超分的基础上再执行一次 2×，达到总计 4× 的效果。',
         '若显示尺寸小，不能展现超分效果，则自动跳过。',
       ]],
@@ -3422,7 +3422,7 @@
       menuLabel += ` · ${selected} · ${label}`;
       if (secondSkipped && !skipped) menuLabel += ' · 2× 超分已满足显示尺寸，无需 4× 超分';
     }
-    controls.menuScale.textContent = active ? `${2 ** stages}x` : '';
+    controls.menuScale.textContent = active ? `${2 ** stages}×` : '';
     controls.menu.dataset.performance = color ?? '';
     controls.menu.title = menuLabel;
     controls.menu.setAttribute('aria-label', menuLabel);
