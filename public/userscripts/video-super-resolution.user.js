@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.13
+// @version      0.10.14
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3334,8 +3334,7 @@
       ]],
       ['4x', [
         '在上方 2× 超分的基础上再执行一次 2×，达到总计 4× 的效果。',
-        '若原视频分辨率已满足显示尺寸，则自动跳过超分。',
-        '若 2× 超分已满足显示尺寸，则自动跳过第二步。',
+        '若显示尺寸小，不能展现超分效果，则自动跳过。',
       ]],
     ].map(([scale, helpLines], rowIndex) => {
       const choices = element(panel, 'div', 'presets');
