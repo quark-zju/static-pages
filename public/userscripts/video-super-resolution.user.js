@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.15
+// @version      0.10.16
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -3023,6 +3023,16 @@
     updateControls(state);
 
     const dialog = element(controls.host.shadowRoot, 'dialog', 'comparison');
+    // Keep the player's bubbling handlers from reacting to interactions in the dialog.
+    const stopPropagation = event => event.stopPropagation();
+    for (const type of [
+      'click', 'dblclick', 'auxclick', 'contextmenu',
+      'pointerdown', 'pointermove', 'pointerup', 'pointercancel',
+      'mousedown', 'mousemove', 'mouseup',
+      'touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel',
+    ]) {
+      dialog.addEventListener(type, stopPropagation, { passive: true });
+    }
     const header = element(dialog, 'header', 'comparison-header');
     const heading = element(header, 'h2', '', '视频超分对比');
     heading.id = 'cunny-comparison-heading';
