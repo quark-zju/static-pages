@@ -6,14 +6,14 @@
   },
   "models": [
     {
-      "model": "MiniMax-M3",
+      "model": "MiniMax-M4",
       "unit_price_usd_per_1m_tokens": {
-        "input": { "<=512K": 0.30, ">512K": 0.60 },
-        "cached_read": { "<=512K": 0.06, ">512K": 0.12 },
+        "input": 0.80,
+        "cached_read": 0.05,
         "cached_write": null,
-        "output": { "<=512K": 1.20, ">512K": 2.40 }
+        "output": 3.10
       },
-      "notes": "自动 prompt caching（无 write 单独收费）；按输入长度分档计价；官方永久 50% off（原价 input 0.60 / 1.20，cached 0.12 / 0.24，output 2.40 / 4.80）"
+      "notes": "自动 prompt caching（无 write 单独收费）；单一价，不再按 512K 输入长度分档；M4 无折扣，较 M3 的永久五折价（input 0.30 / output 1.20）明显更贵"
     },
     {
       "model": "Gemini 4 Hydrogen",
