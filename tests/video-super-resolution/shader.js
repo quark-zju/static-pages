@@ -21,11 +21,23 @@
     // Output lanes handled by this shader, so a layer can be split across
     // several dispatches with fewer accumulators per thread.
     laneRange: undefined,
+    // Pick the workgroup with the shipped per-layer rule instead of `workgroup`.
+    autoWorkgroup: false,
   };
 
-  function resolveOptions(options = {}) {
+  // The rule the userscript applies: tiled layers with at most two output lanes
+  // do little work per thread, so a wider workgroup amortizes the tile load
+  // and per-workgroup scheduling.
+  function shippedWorkgroup(inputScale, [outX, outY]) {
+    const luma = !inputScale;
+    const inputs = (inputScale?.[0] ?? 1) * (inputScale?.[1] ?? 1);
+    const outputs = outX * outY;
+    return (luma || inputs >= 6) && outputs <= 2 ? [16, 8] : [8, 8];
+  }
+
+  function resolveOptions(options = {}, workgroup) {
     const merged = { ...defaults, ...options };
-    const [workgroupX, workgroupY] = merged.workgroup;
+    const [workgroupX, workgroupY] = workgroup ?? merged.workgroup;
     const [coarsenX, coarsenY] = merged.coarsen;
     const tileWidth = workgroupX * coarsenX + 2;
     const tileHeight = workgroupY * coarsenY + 2;
@@ -38,18 +50,24 @@
     };
   }
 
+  function layoutFor(inputScale, scale, options) {
+    const merged = { ...defaults, ...options };
+    return resolveOptions(options, merged.autoWorkgroup ? shippedWorkgroup(inputScale, scale) : undefined);
+  }
+
   // Dispatch divisor per axis: one thread covers workgroup * coarsen pixels.
-  function convolutionLayout(options) {
-    const { workgroupX, workgroupY, coarsenX, coarsenY } = resolveOptions(options);
+  function convolutionLayout(options, inputScale, scale) {
+    const { workgroupX, workgroupY, coarsenX, coarsenY } = layoutFor(inputScale, scale, options);
     return { workgroupX, workgroupY, coarsenX, coarsenY, stepX: workgroupX * coarsenX, stepY: workgroupY * coarsenY };
   }
 
-  function convolutionShader(inputScale, [outX, outY], weights, options) {
+  function convolutionShader(inputScale, scale, weights, options) {
+    const [outX, outY] = scale;
     const {
       format, workgroupX, workgroupY, coarsenX, coarsenY,
       tileWidth, tileHeight, tileArea, threads, pixelsPerThread,
       tile: tileMode, tileLoop, constants: constantMode, laneRange,
-    } = resolveOptions(options);
+    } = layoutFor(inputScale, scale, options);
     const [inX, inY] = inputScale ?? [1, 1];
     const luma = !inputScale;
     const inputs = inX * inY;
@@ -193,7 +211,7 @@
     `;
   }
 
-  const api = { convolutionShader, convolutionLayout, resolveOptions, defaults };
+  const api = { convolutionShader, convolutionLayout, resolveOptions, shippedWorkgroup, defaults };
   root.cunnyShaderLab = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

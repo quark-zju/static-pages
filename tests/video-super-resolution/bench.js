@@ -7,7 +7,10 @@
   const { convolutionShader, convolutionLayout } = globalThis.cunnyShaderLab;
   const format = 'rgba16float';
 
-  const presentationShader = mode => `
+  // mode 'pixel' is the shipped lookup, which only holds for a 2× target.
+  // mode 'uv' normalizes by the actual target size so the canvas can be
+  // smaller than 2×, and optionally blends the 2×2 residual block.
+  const presentationShader = (mode, targetSize) => `
     @group(0) @binding(0) var linearSampler: sampler;
     @group(0) @binding(1) var source: texture_2d<f32>;
     @group(0) @binding(2) var residuals: texture_2d<f32>;
@@ -20,17 +23,25 @@
 
     @fragment
     fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+      ${mode === 'pixel' ? `
       let uv = position.xy / (2.0 * vec2f(textureDimensions(source)));
       let rgb = textureSampleLevel(source, linearSampler, uv, 0.0).rgb;
-      ${mode === 'uv' ? `
-      // Residuals hold a 2×2 block per source pixel, so pick by output pixel.
-      let index = vec2u(floor(uv * 2.0 * vec2f(textureDimensions(residuals))));
-      let packed = textureLoad(residuals, index / 2u, 0);
-      let delta = packed[(index.x & 1u) + 2u * (index.y & 1u)];` : `
       let pixel = vec2u(position.xy);
       let packed = textureLoad(residuals, pixel / 2u, 0);
       // RGBA holds the residuals for a 2×2 block in row-major order.
-      let delta = packed[(pixel.x & 1u) + 2u * (pixel.y & 1u)];`}
+      let delta = packed[(pixel.x & 1u) + 2u * (pixel.y & 1u)];` : `
+      // Normalized by the real target size, so the canvas can be any size.
+      let uv = position.xy / vec2f(${targetSize[0]}.0, ${targetSize[1]}.0);
+      let rgb = textureSampleLevel(source, linearSampler, uv, 0.0).rgb;
+      // Residuals hold a 2×2 block per source pixel: pick by output pixel.
+      let index = vec2u(floor(uv * 2.0 * vec2f(textureDimensions(residuals))));
+      let packed = textureLoad(residuals, index / 2u, 0);
+      ${mode === 'uv-blend' ? `
+      // Blend inside the block so a smaller canvas keeps the residual detail.
+      let offset = fract(uv * 2.0 * vec2f(textureDimensions(residuals))) - 0.5;
+      let blend = clamp(offset, vec2f(0), vec2f(1));
+      let delta = mix(mix(packed[0], packed[1], blend.x), mix(packed[2], packed[3], blend.x), blend.y);` : `
+      let delta = packed[(index.x & 1u) + 2u * (index.y & 1u)];`}`}
       return vec4f(clamp(rgb + vec3f(delta), vec3f(0), vec3f(1)), 1);
     }
   `;
@@ -99,7 +110,10 @@
             layout: 'auto',
             compute: { module: gpu.device.createShaderModule({ code }), entryPoint: 'computeMain' },
           });
-          built.push({ pipeline, scale, layout: convolutionLayout(options), codeLength: code.length });
+          built.push({
+            pipeline, scale, codeLength: code.length,
+            layout: convolutionLayout(options, layers[index - 1], scale),
+          });
         }
         return built;
       })());
@@ -107,10 +121,10 @@
     return gpu.models.get(key);
   }
 
-  function getPresentation(gpu, mode, outputFormat) {
-    const key = `${mode}:${outputFormat}`;
+  function getPresentation(gpu, mode, outputFormat, targetSize) {
+    const key = `${mode}:${outputFormat}:${mode === 'pixel' ? '' : targetSize.join('x')}`;
     if (!gpu.presentations.has(key)) {
-      const module = gpu.device.createShaderModule({ code: presentationShader(mode) });
+      const module = gpu.device.createShaderModule({ code: presentationShader(mode, targetSize) });
       gpu.presentations.set(key, gpu.device.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module, entryPoint: 'vertexMain' },
@@ -280,19 +294,21 @@
     const width = video.videoWidth;
     const height = video.videoHeight;
     const options = config.options ?? {};
+    const targetSize = config.targetSize ?? [width * 2 ** config.models.length, height * 2 ** config.models.length];
     const pipelines = [];
     for (const [index, id] of config.models.entries()) {
       const model = globalThis.packedModels[id];
       if (!model) throw new Error(`unknown model ${id}`);
       const compute = await getModel(gpu, id, model, options);
-      // Only the last stage draws to the output format; earlier stages draw to
-      // the rgba16float intermediate.
-      const render = await getPresentation(gpu, config.presentMode ?? 'pixel',
-        index === config.models.length - 1 ? gpu.canvasFormat : format);
+      // Only the last stage draws to the output format, and only it uses the
+      // output target size; earlier stages draw to the 2× rgba16float
+      // intermediate, where the pixel lookup is exact.
+      const last = index === config.models.length - 1;
+      const render = await getPresentation(gpu, last ? (config.presentMode ?? 'pixel') : 'pixel',
+        last ? gpu.canvasFormat : format, targetSize);
       pipelines.push({ compute, render });
     }
     const session = { textures: [] };
-    const targetSize = config.targetSize ?? [width * 2 ** pipelines.length, height * 2 ** pipelines.length];
     allocate(gpu, session, width, height, pipelines, targetSize);
     const passCount = countPasses(pipelines, config.mergePasses, config.skipCompute);
     const timing = createTiming(gpu.device, passCount);
@@ -447,7 +463,10 @@
           layout: 'auto',
           compute: { module: gpu.device.createShaderModule({ code }), entryPoint: 'computeMain' },
         });
-        return { pipeline, layout: convolutionLayout(options), codeLength: code.length };
+        return {
+          pipeline, codeLength: code.length,
+          layout: convolutionLayout(options, layers[index - 1], layers[index]),
+        };
       })());
     }
     return layerCache.get(key);
@@ -595,7 +614,7 @@
         compute: await getModel(gpu, id, entry, {}),
         // Only the last stage draws to the output format.
         render: await getPresentation(gpu, 'pixel',
-          index === config.models.length - 1 ? gpu.canvasFormat : format),
+          index === config.models.length - 1 ? gpu.canvasFormat : format, [0, 0]),
       });
     }
     const session = { textures: [] };
@@ -690,5 +709,19 @@
     };
   }
 
-  globalThis.cunnyBench = { runBench, runLayerBench, runPassMergeBench, qualityCheck, getGpu };
+  // Runs the whole pipeline with two option sets and compares the output bytes.
+  async function compareVariants(config, optionsA, optionsB) {
+    const a = await renderPresent({ ...config, options: optionsA });
+    const b = await renderPresent({ ...config, options: optionsB });
+    if (a.width !== b.width || a.height !== b.height) throw new Error('target size mismatch');
+    let differing = 0;
+    let worst = 0;
+    for (let index = 0; index < a.pixels.length; index++) {
+      const difference = Math.abs(a.pixels[index] - b.pixels[index]);
+      if (difference) { differing += 1; worst = Math.max(worst, difference); }
+    }
+    return { differing, total: a.pixels.length, worst, size: [a.width, a.height] };
+  }
+
+  globalThis.cunnyBench = { runBench, runLayerBench, runPassMergeBench, qualityCheck, compareVariants, getGpu };
 })();

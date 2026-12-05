@@ -27,6 +27,9 @@ const videos = {
 
 const variants = {
   base: {},
+  // What the userscript now does: 16×8 workgroups on the three layers that
+  // measured faster, 8×8 elsewhere.
+  shipped: { options: { autoWorkgroup: true } },
   nested: { options: { tileLoop: 'nested' } },
   tile: { options: { tile: 'always' } },
   coarsen2: { options: { coarsen: [2, 1] } },
@@ -86,9 +89,31 @@ const layerVariants = Object.fromEntries(Object.entries(variants)
 const focusVariants = {
   base: {},
   wg16x4: { workgroup: [16, 4] },
+  // Larger workgroups with one pixel per thread cut the halo read
+  // amplification (100/64 = 1.56 -> 180/128 = 1.41) without coarsening.
+  wg16x8: { workgroup: [16, 8] },
+  wg8x16: { workgroup: [8, 16] },
   split2: { split: 2 },
+  wg16x8split2: { workgroup: [16, 8], split: 2 },
   wg16x4split2: { workgroup: [16, 4], split: 2 },
-  wg16x4split2nested: { workgroup: [16, 4], split: 2, tileLoop: 'nested' },
+};
+
+const shapeVariants = {
+  base: {},
+  wg16x4: { workgroup: [16, 4] },
+  wg16x8: { workgroup: [16, 8] },
+  wg8x16: { workgroup: [8, 16] },
+  wg16x16: { workgroup: [16, 16] },
+  wg32x4: { workgroup: [32, 4] },
+  wg32x2: { workgroup: [32, 2] },
+  wg4x32: { workgroup: [4, 32] },
+};
+
+const modelLayerCounts = { veryfastSoft: 4, fast: 4, quality: 6, ds4x24: 6, ds8x32: 10 };
+const shapeAllVariants = {
+  base: {},
+  wg16x8: { workgroup: [16, 8] },
+  shipped: { autoWorkgroup: true },
 };
 
 const experiments = {
@@ -98,6 +123,31 @@ const experiments = {
       .flatMap(name => ['base', 'nested', 'tile', 'coarsen2', 'coarsen4', 'coarsen4tile', 'wg16x4', 'wg32x2', 'merged']
         .map(variant => ({ name: `${name} ${variant}`, case: name, variant }))),
   ],
+  // Bit-exactness of a variant against the shipped shader.
+  verify: [
+    ...['veryfastSoft', 'fast', 'quality', 'ds4x24', 'ds8x32'].map(model => ({
+      name: `${model} base vs wg16x8`, model, optionsB: { workgroup: [16, 8] },
+    })),
+    ...['veryfastSoft', 'fast', 'quality', 'ds4x24', 'ds8x32'].map(model => ({
+      name: `${model} base vs shipped rule`, model, optionsB: { autoWorkgroup: true },
+    })),
+  ],
+  // Frame level check of the shipped rule against plain 8×8 workgroups.
+  shippedFrame: ['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
+    .flatMap(name => ['base', 'shipped'].map(variant => ({ name: `${name} ${variant}`, case: name, variant }))),
+  // Every layer of every model, to sum the end-to-end effect of one shape.
+  shapeAll: Object.entries(modelLayerCounts).flatMap(([model, count]) =>
+    Array.from({ length: count }, (_, layerIndex) => ({
+      name: `${model} L${layerIndex}`, layer: { model, layerIndex }, variants: shapeAllVariants,
+    }))),
+  // Workgroup shape sweep on the layers where it looked promising.
+  shapes: [
+    { model: 'veryfastSoft', layerIndex: 0 },
+    { model: 'quality', layerIndex: 0 },
+    { model: 'ds8x32', layerIndex: 9 },
+    { model: 'ds4x24', layerIndex: 5 },
+    { model: 'ds8x32', layerIndex: 1 },
+  ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: shapeVariants })),
   // Paired comparison of one compute pass per layer against a single pass.
   merge: ['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
     .map(name => ({ name: `${name} merge`, case: name })),
@@ -114,6 +164,14 @@ const experiments = {
     { model: 'veryfastSoft', layerIndex: 1 },
     { model: 'ds8x32', layerIndex: 9 },
   ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: focusVariants })),
+  // Tiled layers only, where the halo overhead matters.
+  focusTile: [
+    { model: 'ds8x32', layerIndex: 1 },
+    { model: 'ds4x24', layerIndex: 1 },
+    { model: 'ds4x24', layerIndex: 5 },
+    { model: 'ds8x32', layerIndex: 9 },
+    { model: 'veryfastSoft', layerIndex: 0 },
+  ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: focusVariants })),
   // Same shaders repeated, to measure the noise floor of the harness.
   noise: ['base', 'nested', 'base', 'nested', 'base', 'nested']
     .map((variant, index) => ({ name: `noise ${index} ${variant}`, case: '1080p-2x', variant })),
@@ -126,11 +184,17 @@ const experiments = {
     { name: '1080p-2x present-only 2x canvas', case: '1080p-2x-fast', variant: 'base', skipCompute: true },
     { name: '1080p-2x present-only 1.5x canvas', case: '1080p-2x-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 1.5, quality: true },
+    { name: '1080p-2x present-only 1.5x canvas blend', case: '1080p-2x-fast', variant: 'base',
+      skipCompute: true, presentMode: 'uv-blend', targetScale: 1.5, quality: true },
     { name: '1080p-2x present-only 1.1x canvas', case: '1080p-2x-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 1.1, quality: true },
+    { name: '1080p-2x present-only 1.1x canvas blend', case: '1080p-2x-fast', variant: 'base',
+      skipCompute: true, presentMode: 'uv-blend', targetScale: 1.1, quality: true },
     { name: '360p-4x present-only 4x canvas', case: '360p-4x-fast', variant: 'base', skipCompute: true },
     { name: '360p-4x present-only 2.2x canvas', case: '360p-4x-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 2.2, quality: true },
+    { name: '360p-4x present-only 2.2x canvas blend', case: '360p-4x-fast', variant: 'base',
+      skipCompute: true, presentMode: 'uv-blend', targetScale: 2.2, quality: true },
   ],
 };
 
@@ -194,7 +258,8 @@ try {
 
   const collected = new Map();
   const failures = new Map();
-  if (experimentName === 'layers' || experimentName === 'focus') {
+  if (experimentName === 'layers' || experimentName === 'focus' || experimentName === 'focusTile'
+      || experimentName === 'shapes' || experimentName === 'shapeAll') {
     for (const entry of selected) {
       const config = {
         video: pathToFileURL(videos['1080p']).href,
@@ -250,6 +315,22 @@ try {
         console.log(`${entry.name}: FAILED ${error.message.split('\n')[0]}`);
       }
     }
+  } else if (experimentName === 'verify') {
+    for (const entry of selected) {
+      const config = {
+        video: pathToFileURL(videos['360p']).href,
+        models: [entry.model],
+        presentMode: 'pixel',
+      };
+      try {
+        const result = await chrome.evaluate(`globalThis.cunnyBench.compareVariants(${
+          JSON.stringify(config)}, ${JSON.stringify({})}, ${JSON.stringify(entry.optionsB)})`);
+        console.log(`${entry.name}  ${result.size.join('x')}  differing=${result.differing}/${result.total}  ` +
+          `worst=${result.worst}  ${result.differing === 0 ? 'IDENTICAL' : 'DIFFERS'}`);
+      } catch (error) {
+        console.log(`${entry.name}: FAILED ${error.message.split('\n')[0]}`);
+      }
+    }
   } else {
   for (let round = 0; round < rounds; round++) {
     for (const entry of selected) {
@@ -270,7 +351,14 @@ try {
     const passMs = first.labels.map((_, index) => median(results.map(result => result.passMs[index])));
     const computeMs = first.labels.reduce((total, label, index) =>
       (label.includes('present') ? total : total + passMs[index]), 0);
-    const quality = results.find(result => result.quality)?.quality;
+    let quality;
+    if (entry.quality) {
+      try {
+        quality = await chrome.evaluate(`globalThis.cunnyBench.qualityCheck(${JSON.stringify(buildConfig(entry))})`);
+      } catch (error) {
+        console.log(`${entry.name} quality: FAILED ${error.message.split('\n')[0]}`);
+      }
+    }
     rows.push({
       name: entry.name, models: first.models, size: `${first.width}x${first.height}`,
       target: first.target.join('x'), labels: first.labels, passMs, computeMs,
@@ -281,7 +369,8 @@ try {
     });
   }
   for (const [name, message] of failures) console.log(`${name}: FAILED ${message}`);
-  if (experimentName === 'layers' || experimentName === 'focus') {
+  if (experimentName === 'layers' || experimentName === 'focus' || experimentName === 'focusTile'
+      || experimentName === 'shapes' || experimentName === 'shapeAll') {
     for (const [name, message] of failures) console.log(`${name}: FAILED ${message}`);
   }
   for (const row of rows) {

@@ -9,20 +9,27 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { convolutionShader, convolutionLayout } = require('./shader.js');
+const { convolutionShader, convolutionLayout, shippedWorkgroup } = require('./shader.js');
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const userscript = fs.readFileSync(`${here}../../public/userscripts/video-super-resolution.user.js`, 'utf8').split('\n');
-// The GPU section is self contained: packed weights, constants, shader
-// generator, pipelines, allocation and encoding.
+const userscript = fs.readFileSync(`${here}../../public/userscripts/video-super-resolution.user.js`, 'utf8');
+
+// Extract by marker instead of line numbers, so the guard keeps working when
+// the userscript grows or shrinks.
+const modelsStart = userscript.indexOf('const packedModels = {');
+const modelsEnd = userscript.indexOf('\n  };', modelsStart) + 5;
+const shaderStart = userscript.indexOf('  // SPDX-License-Identifier: LGPL-3.0-or-later\n');
+const shaderEnd = userscript.indexOf('\n  function cachedResource', shaderStart);
+if (modelsStart < 0 || shaderStart < 0 || shaderEnd < 0) throw new Error('userscript markers not found');
+
 const source = [
-  userscript.slice(25, 2448).join('\n'),
+  userscript.slice(modelsStart, modelsEnd),
   "const format = 'rgba16float';",
   'const workgroupSize = 8;',
-  userscript.slice(2476, 2571).join('\n'),
-  'return { packedModels, convolutionShader };',
+  userscript.slice(shaderStart, shaderEnd),
+  'return { packedModels, convolutionShader, convolutionWorkgroup };',
 ].join('\n');
-const { packedModels, convolutionShader: shipped } = new Function(source)();
+const { packedModels, convolutionShader: shipped, convolutionWorkgroup } = new Function(source)();
 
 async function decode(weights) {
   const compressed = Uint8Array.from(atob(weights), byte => byte.charCodeAt(0));
@@ -48,17 +55,46 @@ const models = await Promise.all(Object.entries(packedModels).map(async ([id, mo
   id, layers: model.layers, views: layerViews(await decode(model.weights), model.layers),
 })));
 
-test('default options reproduce the shipped generator byte for byte', () => {
+test('the shipped workgroup rule matches the userscript byte for byte', () => {
   let compared = 0;
   for (const { id, views } of models) {
     for (const [index, { scale, previous, view }] of views.entries()) {
       const expected = shipped(previous, scale, view);
-      const actual = convolutionShader(previous, scale, view);
+      const actual = convolutionShader(previous, scale, view, { autoWorkgroup: true });
       assert.equal(actual, expected, `${id} layer ${index} differs`);
       compared += 1;
     }
   }
   assert.equal(compared, 30);
+});
+
+test('the workgroup rule only widens tiled layers with at most two outputs', () => {
+  // The measured win is limited to these layers; everything else stays 8×8.
+  const widened = [];
+  for (const { id, views } of models) {
+    for (const [index, { scale, previous }] of views.entries()) {
+      const [workgroupX, workgroupY] = convolutionWorkgroup(previous, scale);
+      const luma = !previous;
+      const inputs = (previous?.[0] ?? 1) * (previous?.[1] ?? 1);
+      const outputs = scale[0] * scale[1];
+      const tiled = luma || inputs >= 6;
+      assert.deepEqual([workgroupX, workgroupY], tiled && outputs <= 2 ? [16, 8] : [8, 8]);
+      // The experimental generator must agree with the shipped rule.
+      assert.deepEqual(shippedWorkgroup(previous, scale), [workgroupX, workgroupY]);
+      if (workgroupX === 16) widened.push(`${id} L${index}`);
+    }
+  }
+  assert.deepEqual(widened, ['veryfastSoft L0', 'ds4x24 L5', 'ds8x32 L9']);
+});
+
+test('the plain 8×8 generator still matches the previous behaviour', () => {
+  // Guard for the variants under test: without the rule the tile stays 10×10.
+  const model = models.find(({ id }) => id === 'ds8x32');
+  const { scale, previous, view } = model.views[1];
+  const code = convolutionShader(previous, scale, view);
+  assert.match(code, /@compute @workgroup_size\(8, 8\)/);
+  assert.match(code, /var<workgroup> tile: array<vec4h, 800>;/);
+  assert.match(code, /let base = localId\.y \* 10u \+ localId\.x;/);
 });
 
 test('coarsened tile addressing stays inside the halo and covers each pixel', () => {
@@ -112,7 +148,11 @@ test('nested tile loop covers the whole tile exactly once', () => {
 });
 
 test('layout reports the dispatch step', () => {
-  assert.deepEqual(convolutionLayout(), { workgroupX: 8, workgroupY: 8, coarsenX: 1, coarsenY: 1, stepX: 8, stepY: 8 });
-  assert.deepEqual(convolutionLayout({ coarsen: [2, 2], workgroup: [8, 4] }),
+  assert.deepEqual(convolutionLayout(undefined, undefined, [2, 1]),
+    { workgroupX: 8, workgroupY: 8, coarsenX: 1, coarsenY: 1, stepX: 8, stepY: 8 });
+  assert.deepEqual(convolutionLayout({ coarsen: [2, 2], workgroup: [8, 4] }, undefined, [2, 1]),
     { workgroupX: 8, workgroupY: 4, coarsenX: 2, coarsenY: 2, stepX: 16, stepY: 8 });
+  // The auto rule widens a tiled 8→1 layer.
+  assert.deepEqual(convolutionLayout({ autoWorkgroup: true }, [4, 2], [1, 1]),
+    { workgroupX: 16, workgroupY: 8, coarsenX: 1, coarsenY: 1, stepX: 16, stepY: 8 });
 });
