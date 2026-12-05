@@ -16,7 +16,14 @@ import sys
 import textwrap
 import zlib
 
-MODEL_NAMES = ("veryfastSoft", "fast", "quality", "ds4x24", "ds8x32")
+# Map the shipped model names to the shader array names in v0.9.2.
+MODEL_SOURCES = {
+    "softVeryFast": "veryfastSoft",
+    "dsFast": "fast",
+    "ds4x12": "quality",
+    "ds4x24": "ds4x24",
+    "ds8x32": "ds8x32",
+}
 
 
 def pack_layer(shader, input_scale):
@@ -102,8 +109,10 @@ def pack_layer(shader, input_scale):
 
 def main(source):
     print("  const packedModels = {")
-    for name in MODEL_NAMES:
-        block = re.search(rf"const {name}Shaders = \[\n(.*?)\n  \];", source, re.S)[1]
+    for name, source_name in MODEL_SOURCES.items():
+        block = re.search(
+            rf"const {source_name}Shaders = \[\n(.*?)\n  \];", source, re.S
+        )[1]
         layers = []
         data = bytearray()
         input_scale = (1, 1)

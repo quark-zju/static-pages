@@ -62,24 +62,24 @@ const variants = {
 };
 
 const cases = {
-  '1080p-2x': { video: videos['1080p'], models: ['veryfastSoft'] },
-  '1080p-2x-fast': { video: videos['1080p'], models: ['fast'] },
-  '1080p-2x-quality': { video: videos['1080p'], models: ['quality'] },
+  '1080p-2x': { video: videos['1080p'], models: ['softVeryFast'] },
+  '1080p-2x-ds-fast': { video: videos['1080p'], models: ['dsFast'] },
+  '1080p-2x-ds4x12': { video: videos['1080p'], models: ['ds4x12'] },
   '1080p-2x-ds4x24': { video: videos['1080p'], models: ['ds4x24'] },
   '1080p-2x-ds8x32': { video: videos['1080p'], models: ['ds8x32'] },
-  '360p-4x': { video: videos['360p'], models: ['veryfastSoft', 'veryfastSoft'] },
-  '360p-4x-fast': { video: videos['360p'], models: ['fast', 'fast'] },
-  '360p-4x-quality': { video: videos['360p'], models: ['quality', 'quality'] },
+  '360p-4x': { video: videos['360p'], models: ['softVeryFast', 'softVeryFast'] },
+  '360p-4x-ds-fast': { video: videos['360p'], models: ['dsFast', 'dsFast'] },
+  '360p-4x-ds4x12': { video: videos['360p'], models: ['ds4x12', 'ds4x12'] },
 };
 
 const layerCases = [
-  { model: 'veryfastSoft', layerIndex: 0 },
-  { model: 'veryfastSoft', layerIndex: 1 },
-  { model: 'veryfastSoft', layerIndex: 2 },
-  { model: 'fast', layerIndex: 1 },
-  { model: 'fast', layerIndex: 2 },
-  { model: 'quality', layerIndex: 1 },
-  { model: 'quality', layerIndex: 5 },
+  { model: 'softVeryFast', layerIndex: 0 },
+  { model: 'softVeryFast', layerIndex: 1 },
+  { model: 'softVeryFast', layerIndex: 2 },
+  { model: 'dsFast', layerIndex: 1 },
+  { model: 'dsFast', layerIndex: 2 },
+  { model: 'ds4x12', layerIndex: 1 },
+  { model: 'ds4x12', layerIndex: 5 },
   { model: 'ds4x24', layerIndex: 1 },
   { model: 'ds4x24', layerIndex: 5 },
   { model: 'ds8x32', layerIndex: 1 },
@@ -112,7 +112,7 @@ const shapeVariants = {
   wg4x32: { workgroup: [4, 32] },
 };
 
-const modelLayerCounts = { veryfastSoft: 4, fast: 4, quality: 6, ds4x24: 6, ds8x32: 10 };
+const modelLayerCounts = { softVeryFast: 4, dsFast: 4, ds4x12: 6, ds4x24: 6, ds8x32: 10 };
 const shapeAllVariants = {
   base: {},
   wg16x8: { workgroup: [16, 8] },
@@ -122,21 +122,21 @@ const shapeAllVariants = {
 const experiments = {
   landscape: Object.keys(cases).map(name => ({ name, case: name, variant: 'base' })),
   shader: [
-    ...['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
+    ...['1080p-2x', '1080p-2x-ds-fast', '1080p-2x-ds4x12', '360p-4x', '360p-4x-ds-fast']
       .flatMap(name => ['base', 'nested', 'tile', 'coarsen2', 'coarsen4', 'coarsen4tile', 'wg16x4', 'wg32x2', 'merged']
         .map(variant => ({ name: `${name} ${variant}`, case: name, variant }))),
   ],
   // Bit-exactness of a variant against the shipped shader.
   verify: [
-    ...['veryfastSoft', 'fast', 'quality', 'ds4x24', 'ds8x32'].map(model => ({
+    ...['softVeryFast', 'dsFast', 'ds4x12', 'ds4x24', 'ds8x32'].map(model => ({
       name: `${model} base vs wg16x8`, model, optionsB: { workgroup: [16, 8] },
     })),
-    ...['veryfastSoft', 'fast', 'quality', 'ds4x24', 'ds8x32'].map(model => ({
+    ...['softVeryFast', 'dsFast', 'ds4x12', 'ds4x24', 'ds8x32'].map(model => ({
       name: `${model} base vs shipped rule`, model, optionsB: { autoWorkgroup: true },
     })),
   ],
   // Frame level check of the shipped rule against plain 8×8 workgroups.
-  shippedFrame: ['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
+  shippedFrame: ['1080p-2x', '1080p-2x-ds-fast', '1080p-2x-ds4x12', '360p-4x', '360p-4x-ds-fast']
     .flatMap(name => ['base', 'shipped'].map(variant => ({ name: `${name} ${variant}`, case: name, variant }))),
   // Every layer of every model, to sum the end-to-end effect of one shape.
   shapeAll: Object.entries(modelLayerCounts).flatMap(([model, count]) =>
@@ -145,14 +145,14 @@ const experiments = {
     }))),
   // Workgroup shape sweep on the layers where it looked promising.
   shapes: [
-    { model: 'veryfastSoft', layerIndex: 0 },
-    { model: 'quality', layerIndex: 0 },
+    { model: 'softVeryFast', layerIndex: 0 },
+    { model: 'ds4x12', layerIndex: 0 },
     { model: 'ds8x32', layerIndex: 9 },
     { model: 'ds4x24', layerIndex: 5 },
     { model: 'ds8x32', layerIndex: 1 },
   ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: shapeVariants })),
   // Compare frame GPU time with one compute pass per layer or per stage.
-  merge: ['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
+  merge: ['1080p-2x', '1080p-2x-ds-fast', '1080p-2x-ds4x12', '360p-4x', '360p-4x-ds-fast']
     .map(name => ({ name: `${name} merge`, case: name })),
   // Paired per-layer comparison: every variant runs in the same frame, so the
   // ratio to the baseline is immune to GPU clock drift.
@@ -162,9 +162,9 @@ const experiments = {
   focus: [
     { model: 'ds8x32', layerIndex: 1 },
     { model: 'ds4x24', layerIndex: 1 },
-    { model: 'quality', layerIndex: 1 },
-    { model: 'fast', layerIndex: 1 },
-    { model: 'veryfastSoft', layerIndex: 1 },
+    { model: 'ds4x12', layerIndex: 1 },
+    { model: 'dsFast', layerIndex: 1 },
+    { model: 'softVeryFast', layerIndex: 1 },
     { model: 'ds8x32', layerIndex: 9 },
   ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: focusVariants })),
   // Tiled layers only, where the halo overhead matters.
@@ -173,7 +173,7 @@ const experiments = {
     { model: 'ds4x24', layerIndex: 1 },
     { model: 'ds4x24', layerIndex: 5 },
     { model: 'ds8x32', layerIndex: 9 },
-    { model: 'veryfastSoft', layerIndex: 0 },
+    { model: 'softVeryFast', layerIndex: 0 },
   ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: focusVariants })),
   // Same shaders repeated, to measure the noise floor of the harness.
   noise: ['base', 'nested', 'base', 'nested', 'base', 'nested']
@@ -184,19 +184,19 @@ const experiments = {
         .map(variant => ({ name: `${name} ${variant}`, case: name, variant }))),
   ],
   present: [
-    { name: '1080p-2x present-only 2x canvas', case: '1080p-2x-fast', variant: 'base', skipCompute: true },
-    { name: '1080p-2x present-only 1.5x canvas', case: '1080p-2x-fast', variant: 'base',
+    { name: '1080p-2x present-only 2x canvas', case: '1080p-2x-ds-fast', variant: 'base', skipCompute: true },
+    { name: '1080p-2x present-only 1.5x canvas', case: '1080p-2x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 1.5, quality: true },
-    { name: '1080p-2x present-only 1.5x canvas blend', case: '1080p-2x-fast', variant: 'base',
+    { name: '1080p-2x present-only 1.5x canvas blend', case: '1080p-2x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv-blend', targetScale: 1.5, quality: true },
-    { name: '1080p-2x present-only 1.1x canvas', case: '1080p-2x-fast', variant: 'base',
+    { name: '1080p-2x present-only 1.1x canvas', case: '1080p-2x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 1.1, quality: true },
-    { name: '1080p-2x present-only 1.1x canvas blend', case: '1080p-2x-fast', variant: 'base',
+    { name: '1080p-2x present-only 1.1x canvas blend', case: '1080p-2x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv-blend', targetScale: 1.1, quality: true },
-    { name: '360p-4x present-only 4x canvas', case: '360p-4x-fast', variant: 'base', skipCompute: true },
-    { name: '360p-4x present-only 2.2x canvas', case: '360p-4x-fast', variant: 'base',
+    { name: '360p-4x present-only 4x canvas', case: '360p-4x-ds-fast', variant: 'base', skipCompute: true },
+    { name: '360p-4x present-only 2.2x canvas', case: '360p-4x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv', targetScale: 2.2, quality: true },
-    { name: '360p-4x present-only 2.2x canvas blend', case: '360p-4x-fast', variant: 'base',
+    { name: '360p-4x present-only 2.2x canvas blend', case: '360p-4x-ds-fast', variant: 'base',
       skipCompute: true, presentMode: 'uv-blend', targetScale: 2.2, quality: true },
   ],
 };

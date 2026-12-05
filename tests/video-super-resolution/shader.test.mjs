@@ -84,7 +84,7 @@ test('the workgroup rule only widens tiled layers with at most two outputs', () 
       if (workgroupX === 16) widened.push(`${id} L${index}`);
     }
   }
-  assert.deepEqual(widened, ['veryfastSoft L0', 'ds4x24 L5', 'ds8x32 L9']);
+  assert.deepEqual(widened, ['softVeryFast L0', 'ds4x24 L5', 'ds8x32 L9']);
 });
 
 test('the plain 8×8 generator still matches the previous behaviour', () => {
@@ -126,7 +126,7 @@ test('coarsened tile addressing stays inside the halo and covers each pixel', ()
 });
 
 test('coarsened shaders store every pixel and reuse each constant', () => {
-  const model = models.find(({ id }) => id === 'fast');
+  const model = models.find(({ id }) => id === 'dsFast');
   const { scale, previous, view } = model.views[1];
   const code = convolutionShader(previous, scale, view, { coarsen: [2, 2] });
   const taps = 9 * (previous[0] * previous[1]);
