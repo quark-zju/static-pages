@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Super Resolution
 // @namespace    local.cunny
-// @version      0.10.16
+// @version      0.10.17
 // @description  Enhance web video with real-time super resolution powered by WebGPU.
 // @updateURL    https://s.0x1e31.net/userscripts/video-super-resolution.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/video-super-resolution.user.js
@@ -2474,7 +2474,19 @@
   `;
 
   // SPDX-License-Identifier: LGPL-3.0-or-later
-  function convolutionShader(inputScale, [outX, outY], weights) {
+  // Tiled layers with at most two output lanes do little work per thread, so a
+  // wider workgroup amortizes the tile load and per-workgroup scheduling.
+  // Measured on an Apple GPU: -14% on the luma pass of the 2-lane model and
+  // -8% to -12% on the 6→1 and 8→1 passes, neutral elsewhere.
+  function convolutionWorkgroup(inputScale, [outX, outY]) {
+    const luma = !inputScale;
+    const inputs = (inputScale?.[0] ?? 1) * (inputScale?.[1] ?? 1);
+    const outputs = outX * outY;
+    return (luma || inputs >= 6) && outputs <= 2 ? [16, 8] : [workgroupSize, workgroupSize];
+  }
+
+  function convolutionShader(inputScale, scale, weights) {
+    const [outX, outY] = scale;
     const [inX, inY] = inputScale ?? [1, 1];
     const luma = !inputScale;
     const inputs = inX * inY;
@@ -2483,6 +2495,10 @@
     const kernelType = luma ? 'vec4h' : 'mat4x4h';
     // Tile caching pays off for the luma pass and wider feature packs.
     const useTile = luma || inputs >= 6;
+    const [workgroupX, workgroupY] = convolutionWorkgroup(inputScale, scale);
+    const tileWidth = workgroupX + 2;
+    const tileHeight = workgroupY + 2;
+    const tileArea = tileWidth * tileHeight;
     const biasOffset = inputs * 9 * outputs * coefficientsPerTap;
     const mode = weights.getUint16((biasOffset + outputs * 4) * 2, true);
 
@@ -2509,7 +2525,7 @@
         const index = group * 9 + tap;
         const x = tap % 3 - 1;
         const y = Math.floor(tap / 3) - 1;
-        const sample = useTile ? `tile[base + ${lane * 100 + (y + 1) * 10 + x + 1}u]`
+        const sample = useTile ? `tile[base + ${lane * tileArea + (y + 1) * tileWidth + x + 1}u]`
           : `loadFeature(pixel, size, vec2i(${x}, ${y}), vec2i(${lane % inX}, ${Math.floor(lane / inX)}))`;
         lines.push(`let value${index} = ${sample};`);
         for (let output = 0; output < outputs; output++) {
@@ -2536,14 +2552,14 @@
       @group(0) @binding(1) var output: texture_storage_2d<${format}, write>;
 
       ${useTile ? `
-      var<workgroup> tile: array<${luma ? 'f16' : 'vec4h'}, ${inputs * 100}>;
+      var<workgroup> tile: array<${luma ? 'f16' : 'vec4h'}, ${inputs * tileArea}>;
       ` : `
       fn loadFeature(pixel: vec2i, size: vec2i, offset: vec2i, lane: vec2i) -> vec4h {
         let coord = clamp(pixel + offset, vec2i(0), size - 1);
         return vec4h(textureLoad(source, coord * inputScale + lane, 0));
       }`}
 
-      @compute @workgroup_size(${workgroupSize}, ${workgroupSize})
+      @compute @workgroup_size(${workgroupX}, ${workgroupY})
       fn computeMain(
         @builtin(global_invocation_id) id: vec3u,
         @builtin(local_invocation_id) localId: vec3u,
@@ -2552,18 +2568,18 @@
         let pixel = vec2i(id.xy);
         let size = vec2i(textureDimensions(source)) / inputScale;
         ${useTile ? `
-        // Load the 8×8 tile and its one-pixel halo before any lane can return.
+        // Load the ${workgroupX}×${workgroupY} tile and its one-pixel halo before any lane can return.
         let origin = pixel - vec2i(localId.xy) - 1;
-        for (var i = localIndex; i < ${inputs * 100}u; i += 64u) {
-          let pos = i % 100u;
-          let coord = clamp(origin + vec2i(i32(pos % 10u), i32(pos / 10u)), vec2i(0), size - 1);
+        for (var i = localIndex; i < ${inputs * tileArea}u; i += ${workgroupX * workgroupY}u) {
+          let pos = i % ${tileArea}u;
+          let coord = clamp(origin + vec2i(i32(pos % ${tileWidth}u), i32(pos / ${tileWidth}u)), vec2i(0), size - 1);
           ${luma ? `tile[i] = f16(dot(textureLoad(source, coord, 0).rgb, vec3f(0.2126, 0.7152, 0.0722)));` : `
-          let lane = i / 100u;
+          let lane = i / ${tileArea}u;
           let packedCoord = coord * inputScale + vec2i(i32(lane % ${inX}u), i32(lane / ${inX}u));
           tile[i] = vec4h(textureLoad(source, packedCoord, 0));`}
         }
         workgroupBarrier();
-        let base = localId.y * 10u + localId.x;` : ''}
+        let base = localId.y * ${tileWidth}u + localId.x;` : ''}
         if (any(pixel >= size)) { return; }
         ${lines.join('\n        ')}
       }
@@ -2609,7 +2625,7 @@
             entryPoint: 'computeMain',
           },
         });
-        return { pipeline, scale };
+        return { pipeline, scale, workgroup: convolutionWorkgroup(layers[index - 1], scale) };
       }));
     });
   }
@@ -2703,14 +2719,14 @@
     const encoder = device.createCommandEncoder();
     for (const [stageIndex, { compute, render }] of pipelines.entries()) {
       const stage = stages[stageIndex];
-      for (const [index, { pipeline }] of compute.entries()) {
+      for (const [index, { pipeline, workgroup }] of compute.entries()) {
         const timestampWrites = querySet && stageIndex === 0 && index === 0
           ? { querySet, beginningOfPassWriteIndex: 0 } : undefined;
         const pass = encoder.beginComputePass({ timestampWrites });
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, stage.groups[index]);
         // The packed textures still dispatch one thread per input pixel.
-        pass.dispatchWorkgroups(Math.ceil(stage.width / workgroupSize), Math.ceil(stage.height / workgroupSize));
+        pass.dispatchWorkgroups(Math.ceil(stage.width / workgroup[0]), Math.ceil(stage.height / workgroup[1]));
         pass.end();
       }
       const timestampWrites = querySet && stageIndex === pipelines.length - 1
