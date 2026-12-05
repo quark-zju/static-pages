@@ -7,6 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchChrome } from './cdp.mjs';
+import timing from './timing.js';
+
+const { median } = timing;
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const userscriptPath = path.join(here, '../../public/userscripts/video-super-resolution.user.js');
@@ -148,7 +151,7 @@ const experiments = {
     { model: 'ds4x24', layerIndex: 5 },
     { model: 'ds8x32', layerIndex: 1 },
   ].map(entry => ({ name: `${entry.model} L${entry.layerIndex}`, layer: entry, variants: shapeVariants })),
-  // Paired comparison of one compute pass per layer against a single pass.
+  // Compare frame GPU time with one compute pass per layer or per stage.
   merge: ['1080p-2x', '1080p-2x-fast', '1080p-2x-quality', '360p-4x', '360p-4x-fast']
     .map(name => ({ name: `${name} merge`, case: name })),
   // Paired per-layer comparison: every variant runs in the same frame, so the
@@ -208,6 +211,7 @@ const rounds = Number(args.rounds ?? 3);
 const experiment = experiments[experimentName];
 if (!experiment) throw new Error(`unknown experiment ${experimentName}`);
 const selected = experiment.filter(entry => !args.filter || entry.name.includes(args.filter));
+if (!selected.length) throw new Error(`no entries match ${args.filter} in ${experimentName}`);
 console.log(`experiment ${experimentName}: ${selected.length} entries, ${iterations} iterations, ${rounds} rounds`);
 
 function buildConfig(entry) {
@@ -229,11 +233,7 @@ function buildConfig(entry) {
   return config;
 }
 
-const median = values => {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-};
+const formatMs = value => value == null ? 'n/a' : `${value.toFixed(2)}ms`;
 
 // GPU clocks ramp up under sustained load, so warm the device before timing.
 // Layer experiments warm up inside runLayerBench instead.
@@ -273,7 +273,7 @@ try {
         const result = await chrome.evaluate(`globalThis.cunnyBench.runLayerBench(${JSON.stringify(config)})`);
         const base = result.variants.find(variant => variant.name === 'base');
         console.log(`\n${entry.name}  ${result.inputs}->${result.scale.join('×')}  ${result.width}x${result.height}  ` +
-          `base=${base ? base.ms.toFixed(2) : '?'}ms`);
+          `base=${formatMs(base?.ms)}`);
         for (const variant of result.variants) {
           if (variant.skipped) {
             console.log(`  ${variant.name.padEnd(16)} skipped (outputs not divisible)`);
@@ -281,7 +281,7 @@ try {
           }
           const delta = variant.ratio === undefined ? '' :
             `  ratio=${variant.ratio.toFixed(3)} (${((variant.ratio - 1) * 100 >= 0 ? '+' : '') + ((variant.ratio - 1) * 100).toFixed(1)}%)`;
-          console.log(`  ${variant.name.padEnd(20)} ${variant.ms.toFixed(2).padStart(7)}ms${delta}  wgsl=${(variant.codeLength / 1024).toFixed(0)}KB`);
+          console.log(`  ${variant.name.padEnd(20)} ${formatMs(variant.ms).padStart(9)}${delta}  wgsl=${(variant.codeLength / 1024).toFixed(0)}KB`);
         }
         if (result.errors.length) console.log(`  ERRORS: ${result.errors[0].slice(0, 200)}`);
         collected.set(entry.name, { entry, results: [result] });
@@ -305,8 +305,9 @@ try {
       };
       try {
         const result = await chrome.evaluate(`globalThis.cunnyBench.runPassMergeBench(${JSON.stringify(config)})`);
+        if (result.ratioCorrected === null) throw new Error('not enough valid timing pairs');
         console.log(`${entry.name}  layers=${result.layers} stages=${result.stages}  ` +
-          `unmerged=${result.unmergedMs.toFixed(2)}ms  merged=${result.mergedMs.toFixed(2)}ms  ` +
+          `unmerged gpu=${result.unmergedMs.toFixed(2)}ms  merged gpu=${result.mergedMs.toFixed(2)}ms  ` +
           `corrected=${result.ratioCorrected.toFixed(3)} (${((result.ratioCorrected - 1) * 100 >= 0 ? '+' : '') + ((result.ratioCorrected - 1) * 100).toFixed(1)}%)  ` +
           `[unmerged-first ${result.ratioUnmergedFirst.toFixed(3)}, merged-first ${result.ratioMergedFirst.toFixed(3)}, ` +
           `position bias ${result.positionBias.toFixed(3)}]` +
@@ -327,8 +328,10 @@ try {
           JSON.stringify(config)}, ${JSON.stringify({})}, ${JSON.stringify(entry.optionsB)})`);
         console.log(`${entry.name}  ${result.size.join('x')}  differing=${result.differing}/${result.total}  ` +
           `worst=${result.worst}  ${result.differing === 0 ? 'IDENTICAL' : 'DIFFERS'}`);
+        if (result.differing !== 0) process.exitCode = 1;
       } catch (error) {
         console.log(`${entry.name}: FAILED ${error.message.split('\n')[0]}`);
+        process.exitCode = 1;
       }
     }
   } else {
@@ -349,8 +352,6 @@ try {
   for (const { entry, results } of collected.values()) {
     const first = results[0];
     const passMs = first.labels.map((_, index) => median(results.map(result => result.passMs[index])));
-    const computeMs = first.labels.reduce((total, label, index) =>
-      (label.includes('present') ? total : total + passMs[index]), 0);
     let quality;
     if (entry.quality) {
       try {
@@ -361,8 +362,9 @@ try {
     }
     rows.push({
       name: entry.name, models: first.models, size: `${first.width}x${first.height}`,
-      target: first.target.join('x'), labels: first.labels, passMs, computeMs,
-      totalMs: passMs.reduce((total, value) => total + value, 0),
+      target: first.target.join('x'), labels: first.labels, passMs,
+      computeMs: median(results.map(result => result.computeMs)),
+      frameGpuMs: median(results.map(result => result.frameGpuMs)),
       wallMs: median(results.map(result => result.wallMs)),
       quality, errors: results.flatMap(result => result.errors ?? []),
       codeLength: first.codeLength,
@@ -374,8 +376,8 @@ try {
     for (const [name, message] of failures) console.log(`${name}: FAILED ${message}`);
   }
   for (const row of rows) {
-    const passes = row.labels.map((label, index) => `${label}=${row.passMs[index].toFixed(2)}`).join('  ');
-    console.log(`${row.name}  ${row.size}->${row.target}  compute=${row.computeMs.toFixed(2)}ms wall=${row.wallMs.toFixed(2)}ms  [${passes}]` +
+    const passes = row.labels.map((label, index) => `${label}=${formatMs(row.passMs[index])}`).join('  ');
+    console.log(`${row.name}  ${row.size}->${row.target}  compute=${formatMs(row.computeMs)} gpu=${formatMs(row.frameGpuMs)} wall=${formatMs(row.wallMs)}  [${passes}]` +
       (row.quality ? `  quality mean=${row.quality.meanAbs.toFixed(3)} max=${row.quality.maxAbs.toFixed(1)}` : '') +
       (row.errors.length ? `  ERRORS: ${row.errors[0].slice(0, 160)}` : ''));
   }

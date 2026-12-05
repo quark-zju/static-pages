@@ -5,6 +5,7 @@
   'use strict';
 
   const { convolutionShader, convolutionLayout } = globalThis.cunnyShaderLab;
+  const { measureTimestamps, median } = globalThis.cunnyTiming;
   const format = 'rgba16float';
 
   // mode 'pixel' is the shipped lookup, which only holds for a 2× target.
@@ -210,15 +211,16 @@
 
   async function readTiming(timing) {
     await timing.readback.mapAsync(GPUMapMode.READ);
-    const values = new BigUint64Array(timing.readback.getMappedRange().slice(0));
-    timing.readback.unmap();
-    const durations = [];
-    for (let index = 0; index < timing.passCount; index++) {
-      const start = values[index * 2];
-      const end = values[index * 2 + 1];
-      durations.push(end >= start ? Number(end - start) / 1e6 : 0);
+    try {
+      const values = new BigUint64Array(timing.readback.getMappedRange());
+      return measureTimestamps(values);
+    } finally {
+      timing.readback.unmap();
     }
-    return durations;
+  }
+
+  function sumDurations(values) {
+    return values.includes(null) ? null : values.reduce((total, value) => total + value, 0);
   }
 
   function encodeFrame(gpu, frame, pipelines, input, timing, mergePasses, skipCompute) {
@@ -267,12 +269,6 @@
     return encoder;
   }
 
-  const median = values => {
-    const sorted = [...values].sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-  };
-
   async function loadVideoOnce(url) {
     const video = document.createElement('video');
     video.muted = true;
@@ -287,7 +283,7 @@
     return video;
   }
 
-  async function prepare(config) {
+  async function prepare(config, timed = true) {
     const gpu = await getGpu();
     gpu.errors.length = 0;
     const video = await loadVideo(config.video);
@@ -311,7 +307,7 @@
     const session = { textures: [] };
     allocate(gpu, session, width, height, pipelines, targetSize);
     const passCount = countPasses(pipelines, config.mergePasses, config.skipCompute);
-    const timing = createTiming(gpu.device, passCount);
+    const timing = timed ? createTiming(gpu.device, passCount) : undefined;
     return { gpu, video, session, pipelines, timing, passCount, width, height, targetSize };
   }
 
@@ -332,13 +328,13 @@
       const started = performance.now();
       const encoder = encodeFrame(gpu, session.frame, pipelines, video, timing, config.mergePasses, config.skipCompute);
       gpu.device.queue.submit([encoder.finish()]);
-      const durations = await readTiming(timing);
+      const measurement = await readTiming(timing);
       walls.push(performance.now() - started);
-      samples.push(durations);
+      samples.push(measurement);
     }
     const passMs = [];
     for (let pass = 0; pass < context.passCount; pass++) {
-      passMs.push(median(samples.map(sample => sample[pass])));
+      passMs.push(median(samples.map(sample => sample.passMs[pass])));
     }
     const labels = [];
     for (const [stageIndex, { compute }] of pipelines.entries()) {
@@ -351,6 +347,7 @@
       }
       labels.push(`s${stageIndex} present`);
     }
+    const computeIndices = labels.flatMap((label, index) => label.includes('present') ? [] : [index]);
     const result = {
       models: config.models,
       options: config.options ?? {},
@@ -361,7 +358,8 @@
       height: context.height,
       target: context.targetSize,
       passMs, labels,
-      totalMs: passMs.reduce((total, value) => total + value, 0),
+      computeMs: median(samples.map(({ passMs }) => sumDurations(computeIndices.map(index => passMs[index])))),
+      frameGpuMs: median(samples.map(sample => sample.frameGpuMs)),
       wallMs: median(walls),
       codeLength: pipelines.flatMap(({ compute }) => compute.map(layer => layer.codeLength)),
       errors: gpu.errors.splice(0),
@@ -373,31 +371,42 @@
     return result;
   }
 
-  // Renders the present pass and reads the target back as RGBA bytes.
+  // Renders the present pass and fails on GPU errors before returning pixels.
   async function renderPresent(config) {
-    const context = await prepare(config);
-    const { gpu, video, session, pipelines } = context;
-    const { frame } = session;
-    const encoder = encodeFrame(gpu, frame, pipelines, video, undefined, config.mergePasses, false);
-    const bytesPerRow = Math.ceil(frame.targetWidth * 4 / 256) * 256;
-    const readback = gpu.device.createBuffer({
-      size: bytesPerRow * frame.targetHeight,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    encoder.copyTextureToBuffer(
-      { texture: frame.target }, { buffer: readback, bytesPerRow, rowsPerImage: frame.targetHeight },
-      [frame.targetWidth, frame.targetHeight]);
-    gpu.device.queue.submit([encoder.finish()]);
-    await readback.mapAsync(GPUMapMode.READ);
-    const padded = new Uint8Array(readback.getMappedRange());
-    const pixels = new Uint8Array(frame.targetWidth * frame.targetHeight * 4);
-    for (let row = 0; row < frame.targetHeight; row++) {
-      pixels.set(padded.subarray(row * bytesPerRow, row * bytesPerRow + frame.targetWidth * 4), row * frame.targetWidth * 4);
+    const { device, errors } = await getGpu();
+    const filters = ['validation', 'out-of-memory', 'internal'];
+    for (const filter of filters) device.pushErrorScope(filter);
+    let session;
+    let readback;
+    try {
+      const context = await prepare(config, false);
+      const { gpu, video, pipelines } = context;
+      ({ session } = context);
+      const { frame } = session;
+      const encoder = encodeFrame(gpu, frame, pipelines, video, undefined, config.mergePasses, false);
+      const bytesPerRow = Math.ceil(frame.targetWidth * 4 / 256) * 256;
+      readback = device.createBuffer({
+        size: bytesPerRow * frame.targetHeight,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      encoder.copyTextureToBuffer(
+        { texture: frame.target }, { buffer: readback, bytesPerRow, rowsPerImage: frame.targetHeight },
+        [frame.targetWidth, frame.targetHeight]);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const padded = new Uint8Array(readback.getMappedRange());
+      const pixels = new Uint8Array(frame.targetWidth * frame.targetHeight * 4);
+      for (let row = 0; row < frame.targetHeight; row++) {
+        pixels.set(padded.subarray(row * bytesPerRow, row * bytesPerRow + frame.targetWidth * 4), row * frame.targetWidth * 4);
+      }
+      return { width: frame.targetWidth, height: frame.targetHeight, pixels, format: gpu.canvasFormat };
+    } finally {
+      readback?.destroy();
+      session?.textures.forEach(texture => texture.destroy());
+      const scoped = await Promise.all(filters.map(() => device.popErrorScope()));
+      const messages = [...scoped.filter(Boolean).map(error => error.message), ...errors.splice(0)];
+      if (messages.length) throw new Error(messages.join('\n'));
     }
-    readback.unmap();
-    readback.destroy();
-    session.textures.forEach(texture => texture.destroy());
-    return { width: frame.targetWidth, height: frame.targetHeight, pixels, format: gpu.canvasFormat };
   }
 
   // Compares a candidate present pass against the 2× reference, sampled
@@ -570,7 +579,8 @@
       const rotation = iteration % variantNames.length;
       const rotated = variantNames.map((_, offset) => variantNames[(offset + rotation) % variantNames.length]);
       const order = rotated.flatMap(name => passes.filter(pass => pass.name === name));
-      const durations = await run(order);
+      const { passMs: durations } = await run(order);
+      if (durations.includes(null)) continue;
       const totals = variantNames.map(() => 0);
       order.forEach((pass, passIndex) => { totals[variantNames.indexOf(pass.name)] += durations[passIndex]; });
       const referenceMs = reference < 0 ? undefined : totals[reference];
@@ -598,9 +608,9 @@
     };
   }
 
-  // Compares one compute pass per layer against one pass per stage, both
-  // encoded in the same command buffer with the present passes in place, so
-  // the ratio cancels clock drift. The chain order alternates per round.
+  // Compare frame spans for one compute pass per layer and one per stage.
+  // Use adjacent submissions in alternating order: two chains in the same
+  // command buffer can overlap and cannot be timed independently.
   async function runPassMergeBench(config) {
     const gpu = await getGpu();
     gpu.errors.length = 0;
@@ -621,79 +631,40 @@
     allocate(gpu, session, video.videoWidth, video.videoHeight, pipelines);
     const { frame } = session;
     const layerCount = pipelines.reduce((total, { compute }) => total + compute.length, 0);
-    const timing = createTiming(device, layerCount + pipelines.length);
-    const chain = (encoder, merged, start) => {
-      let passIndex = start;
-      for (const [stageIndex, { compute, render }] of pipelines.entries()) {
-        const stage = frame.stages[stageIndex];
-        let pass = null;
-        for (const [index, { pipeline, layout }] of compute.entries()) {
-          if (!merged || !pass) {
-            pass = encoder.beginComputePass({
-              timestampWrites: {
-                querySet: timing.querySet,
-                beginningOfPassWriteIndex: passIndex * 2,
-                endOfPassWriteIndex: passIndex * 2 + 1,
-              },
-            });
-            passIndex += 1;
-          }
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(0, stage.groups[index]);
-          pass.dispatchWorkgroups(
-            Math.ceil(stage.width / layout.stepX), Math.ceil(stage.height / layout.stepY));
-          if (!merged) { pass.end(); pass = null; }
-        }
-        if (pass) pass.end();
-        // The present pass keeps the real dependency between stages.
-        const output = encoder.beginRenderPass({
-          colorAttachments: [{
-            view: stage.intermediate ?? frame.target.createView(),
-            loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
-          }],
-        });
-        output.setPipeline(render);
-        output.setBindGroup(0, stage.present);
-        output.draw(3);
-        output.end();
-      }
-      return passIndex;
+    const timings = {
+      unmerged: createTiming(device, countPasses(pipelines, false, false)),
+      merged: createTiming(device, countPasses(pipelines, true, false)),
     };
-    const encode = async mergedFirst => {
-      device.queue.copyExternalImageToTexture({ source: video }, { texture: frame.source },
-        [frame.width, frame.height]);
-      const encoder = device.createCommandEncoder();
-      const ranges = {};
-      let cursor = 0;
+    const measurePair = async mergedFirst => {
+      const result = {};
       for (const which of mergedFirst ? ['merged', 'unmerged'] : ['unmerged', 'merged']) {
-        const start = cursor;
-        cursor = chain(encoder, which === 'merged', cursor);
-        ranges[which] = [start, cursor];
+        const timing = timings[which];
+        const encoder = encodeFrame(gpu, frame, pipelines, video, timing, which === 'merged', false);
+        device.queue.submit([encoder.finish()]);
+        result[which] = (await readTiming(timing)).frameGpuMs;
       }
-      encoder.resolveQuerySet(timing.querySet, 0, cursor * 2, timing.resolve, 0);
-      encoder.copyBufferToBuffer(timing.resolve, 0, timing.readback, 0, cursor * 16);
-      device.queue.submit([encoder.finish()]);
-      const durations = await readTiming(timing);
-      const sum = ([from, to]) => durations.slice(from, to).reduce((total, value) => total + value, 0);
-      return { unmerged: sum(ranges.unmerged), merged: sum(ranges.merged) };
+      return result;
     };
     const rounds = config.rounds ?? 8;
     const warmup = config.warmup ?? 5;
-    for (let index = 0; index < warmup; index++) await encode(index % 2 === 1);
+    for (let index = 0; index < warmup; index++) await measurePair(index % 2 === 1);
     const unmerged = [];
     const merged = [];
     const ratios = { unmergedFirst: [], mergedFirst: [] };
     for (let round = 0; round < rounds; round++) {
       const mergedFirst = round % 2 === 1;
-      const result = await encode(mergedFirst);
+      const result = await measurePair(mergedFirst);
+      if (!result.unmerged || !result.merged) continue;
       unmerged.push(result.unmerged);
       merged.push(result.merged);
       ratios[mergedFirst ? 'mergedFirst' : 'unmergedFirst'].push(result.merged / result.unmerged);
     }
     session.textures.forEach(texture => texture.destroy());
-    timing.querySet.destroy();
-    timing.resolve.destroy();
-    timing.readback.destroy();
+    for (const timing of Object.values(timings)) {
+      timing.querySet.destroy();
+      timing.resolve.destroy();
+      timing.readback.destroy();
+    }
     const ratioUnmergedFirst = median(ratios.unmergedFirst);
     const ratioMergedFirst = median(ratios.mergedFirst);
     return {
@@ -701,10 +672,11 @@
       unmergedMs: median(unmerged), mergedMs: median(merged),
       ratio: median(unmerged.map((value, index) => merged[index] / value)),
       ratioUnmergedFirst, ratioMergedFirst,
-      // Whichever chain runs second looks faster, so the two orders bracket the
-      // real effect; their geometric mean cancels the position discount.
-      ratioCorrected: Math.sqrt(ratioUnmergedFirst * ratioMergedFirst),
-      positionBias: Math.sqrt(ratioUnmergedFirst / ratioMergedFirst),
+      // Balance the two measurement orders in the reported ratio.
+      ratioCorrected: ratioUnmergedFirst === null || ratioMergedFirst === null
+        ? null : Math.sqrt(ratioUnmergedFirst * ratioMergedFirst),
+      positionBias: ratioUnmergedFirst === null || ratioMergedFirst === null
+        ? null : Math.sqrt(ratioUnmergedFirst / ratioMergedFirst),
       errors: gpu.errors.splice(0),
     };
   }
