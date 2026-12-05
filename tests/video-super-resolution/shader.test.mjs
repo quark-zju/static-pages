@@ -67,7 +67,7 @@ test('coarsened tile addressing stays inside the halo and covers each pixel', ()
   const inputs = previous[0] * previous[1];
   const code = convolutionShader(previous, scale, view, { coarsen: [2, 2] });
   // base is the tile position one pixel up-left of the thread's first pixel.
-  assert.match(code, /let base = i32\(localId\.y\) \* 2 \* 18u \+ i32\(localId\.x\) \* 2;/);
+  assert.match(code, /let base = localId\.y \* 36u \+ localId\.x \* 2u;/);
   const offsets = [...code.matchAll(/tile\[base \+ (\d+)u\]/g)].map(match => Number(match[1]));
   // 9 taps * inputs groups * 4 pixels, in groups of four per tap.
   assert.equal(offsets.length, 9 * inputs * 4);

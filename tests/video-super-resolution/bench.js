@@ -259,7 +259,7 @@
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   };
 
-  async function loadVideo(url) {
+  async function loadVideoOnce(url) {
     const video = document.createElement('video');
     video.muted = true;
     video.preload = 'auto';
@@ -275,6 +275,7 @@
 
   async function prepare(config) {
     const gpu = await getGpu();
+    gpu.errors.length = 0;
     const video = await loadVideo(config.video);
     const width = video.videoWidth;
     const height = video.videoHeight;
@@ -425,5 +426,269 @@
     };
   }
 
-  globalThis.cunnyBench = { runBench, qualityCheck, getGpu };
+  const layerCache = new Map();
+  async function getLayerPipeline(gpu, id, model, index, options = {}) {
+    const key = `${id}:${index}:${JSON.stringify(options)}`;
+    if (!layerCache.has(key)) {
+      layerCache.set(key, (async () => {
+        const data = await decodeWeights(gpu, id, model.weights);
+        const { layers } = model;
+        const sizes = layers.map(([outX, outY], layer) => {
+          const [inX, inY] = layers[layer - 1] ?? [1, 1];
+          const kernelBytes = layer === 0 ? 8 : 32;
+          return outX * outY * (9 * inX * inY * kernelBytes + 8) + 8;
+        });
+        let offset = 0;
+        for (let layer = 0; layer < index; layer++) offset += sizes[layer];
+        const code = convolutionShader(layers[index - 1], layers[index],
+          new DataView(data, offset, sizes[index]), options);
+        const pipeline = await gpu.device.createComputePipelineAsync({
+          label: `${id}/${index}`,
+          layout: 'auto',
+          compute: { module: gpu.device.createShaderModule({ code }), entryPoint: 'computeMain' },
+        });
+        return { pipeline, layout: convolutionLayout(options), codeLength: code.length };
+      })());
+    }
+    return layerCache.get(key);
+  }
+
+  const videoCache = new Map();
+  function loadVideo(url) {
+    if (!videoCache.has(url)) videoCache.set(url, loadVideoOnce(url));
+    return videoCache.get(url);
+  }
+
+  // Dispatches every variant of one layer inside the same command buffer, so
+  // the per-iteration ratio to the reference cancels GPU clock drift.
+  async function runLayerBench(config) {
+    const gpu = await getGpu();
+    gpu.errors.length = 0;
+    const { device } = gpu;
+    const video = await loadVideo(config.video);
+    const model = globalThis.packedModels[config.model];
+    if (!model) throw new Error(`unknown model ${config.model}`);
+    const index = config.layerIndex;
+    const [outX, outY] = model.layers[index];
+    const [inX, inY] = model.layers[index - 1] ?? [1, 1];
+    const stageScale = config.stageScale ?? 1;
+    const width = video.videoWidth * stageScale;
+    const height = video.videoHeight * stageScale;
+    const session = { textures: [] };
+    const makeTexture = (w, h, flags, textureFormat) => {
+      const texture = device.createTexture({
+        size: [w, h], format: textureFormat, usage: GPUTextureUsage.TEXTURE_BINDING | flags,
+      });
+      session.textures.push(texture);
+      return texture;
+    };
+    const luma = index === 0;
+    const input = makeTexture(width * inX, height * inY,
+      luma && stageScale === 1 ? GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT : 0,
+      luma ? 'rgba8unorm' : format);
+    const output = makeTexture(width * outX, height * outY, GPUTextureUsage.STORAGE_BINDING, format);
+    if (luma && stageScale === 1) {
+      device.queue.copyExternalImageToTexture({ source: video }, { texture: input }, [width, height]);
+    }
+    const inputView = input.createView();
+    const outputView = output.createView();
+    const outputs = outX * outY;
+    // A variant with `split` becomes several dispatches with disjoint output
+    // lanes, so each thread keeps fewer accumulators.
+    const passes = [];
+    const skipped = [];
+    const variantNames = [];
+    for (const name of Object.keys(config.variants)) {
+      const options = config.variants[name];
+      const split = options.split ?? 1;
+      if (outputs % split) { skipped.push(name); continue; }
+      variantNames.push(name);
+      const perThread = outputs / split;
+      for (let part = 0; part < split; part++) {
+        const laneRange = split === 1 ? undefined : [part * perThread, (part + 1) * perThread];
+        passes.push({ name, options: { ...options, laneRange } });
+      }
+    }
+    for (const pass of passes) {
+      const layer = await getLayerPipeline(gpu, config.model, model, index, pass.options);
+      pass.pipeline = layer.pipeline;
+      pass.layout = layer.layout;
+      pass.codeLength = layer.codeLength;
+      pass.group = bind(device, layer.pipeline, [inputView, outputView]);
+    }
+    const timing = createTiming(device, passes.length);
+    const run = async order => {
+      const encoder = device.createCommandEncoder();
+      order.forEach((pass, passIndex) => {
+        const encoderPass = encoder.beginComputePass({
+          timestampWrites: {
+            querySet: timing.querySet,
+            beginningOfPassWriteIndex: passIndex * 2,
+            endOfPassWriteIndex: passIndex * 2 + 1,
+          },
+        });
+        encoderPass.setPipeline(pass.pipeline);
+        encoderPass.setBindGroup(0, pass.group);
+        encoderPass.dispatchWorkgroups(
+          Math.ceil(width / pass.layout.stepX), Math.ceil(height / pass.layout.stepY));
+        encoderPass.end();
+      });
+      encoder.resolveQuerySet(timing.querySet, 0, passes.length * 2, timing.resolve, 0);
+      encoder.copyBufferToBuffer(timing.resolve, 0, timing.readback, 0, passes.length * 16);
+      device.queue.submit([encoder.finish()]);
+      return readTiming(timing);
+    };
+    const warmup = config.warmup ?? 5;
+    for (let index = 0; index < warmup; index++) await run(passes);
+    const reference = variantNames.indexOf(config.reference ?? 'base');
+    // Rotate through every position exactly once per round, so no variant
+    // keeps a favourable slot in the frame.
+    const rounds = config.rounds ?? 3;
+    const iterations = config.iterations ?? rounds * variantNames.length;
+    const samples = variantNames.map(() => []);
+    const ratios = variantNames.map(() => []);
+    for (let iteration = 0; iteration < iterations; iteration++) {
+      const rotation = iteration % variantNames.length;
+      const rotated = variantNames.map((_, offset) => variantNames[(offset + rotation) % variantNames.length]);
+      const order = rotated.flatMap(name => passes.filter(pass => pass.name === name));
+      const durations = await run(order);
+      const totals = variantNames.map(() => 0);
+      order.forEach((pass, passIndex) => { totals[variantNames.indexOf(pass.name)] += durations[passIndex]; });
+      const referenceMs = reference < 0 ? undefined : totals[reference];
+      totals.forEach((total, variantIndex) => {
+        samples[variantIndex].push(total);
+        if (referenceMs) ratios[variantIndex].push(total / referenceMs);
+      });
+    }
+    session.textures.forEach(texture => texture.destroy());
+    timing.querySet.destroy();
+    timing.resolve.destroy();
+    timing.readback.destroy();
+    return {
+      model: config.model, layerIndex: index, scale: [outX, outY], inputs: inX * inY,
+      width, height, errors: gpu.errors.splice(0),
+      variants: [
+        ...variantNames.map((name, position) => ({
+          name, options: config.variants[name],
+          codeLength: passes.filter(pass => pass.name === name).reduce((total, pass) => total + pass.codeLength, 0),
+          ms: median(samples[position]),
+          ratio: ratios[position].length ? median(ratios[position]) : undefined,
+        })),
+        ...skipped.map(name => ({ name, options: config.variants[name], skipped: true })),
+      ],
+    };
+  }
+
+  // Compares one compute pass per layer against one pass per stage, both
+  // encoded in the same command buffer with the present passes in place, so
+  // the ratio cancels clock drift. The chain order alternates per round.
+  async function runPassMergeBench(config) {
+    const gpu = await getGpu();
+    gpu.errors.length = 0;
+    const { device } = gpu;
+    const video = await loadVideo(config.video);
+    const pipelines = [];
+    for (const [index, id] of config.models.entries()) {
+      const entry = globalThis.packedModels[id];
+      if (!entry) throw new Error(`unknown model ${id}`);
+      pipelines.push({
+        compute: await getModel(gpu, id, entry, {}),
+        // Only the last stage draws to the output format.
+        render: await getPresentation(gpu, 'pixel',
+          index === config.models.length - 1 ? gpu.canvasFormat : format),
+      });
+    }
+    const session = { textures: [] };
+    allocate(gpu, session, video.videoWidth, video.videoHeight, pipelines);
+    const { frame } = session;
+    const layerCount = pipelines.reduce((total, { compute }) => total + compute.length, 0);
+    const timing = createTiming(device, layerCount + pipelines.length);
+    const chain = (encoder, merged, start) => {
+      let passIndex = start;
+      for (const [stageIndex, { compute, render }] of pipelines.entries()) {
+        const stage = frame.stages[stageIndex];
+        let pass = null;
+        for (const [index, { pipeline, layout }] of compute.entries()) {
+          if (!merged || !pass) {
+            pass = encoder.beginComputePass({
+              timestampWrites: {
+                querySet: timing.querySet,
+                beginningOfPassWriteIndex: passIndex * 2,
+                endOfPassWriteIndex: passIndex * 2 + 1,
+              },
+            });
+            passIndex += 1;
+          }
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, stage.groups[index]);
+          pass.dispatchWorkgroups(
+            Math.ceil(stage.width / layout.stepX), Math.ceil(stage.height / layout.stepY));
+          if (!merged) { pass.end(); pass = null; }
+        }
+        if (pass) pass.end();
+        // The present pass keeps the real dependency between stages.
+        const output = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: stage.intermediate ?? frame.target.createView(),
+            loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
+          }],
+        });
+        output.setPipeline(render);
+        output.setBindGroup(0, stage.present);
+        output.draw(3);
+        output.end();
+      }
+      return passIndex;
+    };
+    const encode = async mergedFirst => {
+      device.queue.copyExternalImageToTexture({ source: video }, { texture: frame.source },
+        [frame.width, frame.height]);
+      const encoder = device.createCommandEncoder();
+      const ranges = {};
+      let cursor = 0;
+      for (const which of mergedFirst ? ['merged', 'unmerged'] : ['unmerged', 'merged']) {
+        const start = cursor;
+        cursor = chain(encoder, which === 'merged', cursor);
+        ranges[which] = [start, cursor];
+      }
+      encoder.resolveQuerySet(timing.querySet, 0, cursor * 2, timing.resolve, 0);
+      encoder.copyBufferToBuffer(timing.resolve, 0, timing.readback, 0, cursor * 16);
+      device.queue.submit([encoder.finish()]);
+      const durations = await readTiming(timing);
+      const sum = ([from, to]) => durations.slice(from, to).reduce((total, value) => total + value, 0);
+      return { unmerged: sum(ranges.unmerged), merged: sum(ranges.merged) };
+    };
+    const rounds = config.rounds ?? 8;
+    const warmup = config.warmup ?? 5;
+    for (let index = 0; index < warmup; index++) await encode(index % 2 === 1);
+    const unmerged = [];
+    const merged = [];
+    const ratios = { unmergedFirst: [], mergedFirst: [] };
+    for (let round = 0; round < rounds; round++) {
+      const mergedFirst = round % 2 === 1;
+      const result = await encode(mergedFirst);
+      unmerged.push(result.unmerged);
+      merged.push(result.merged);
+      ratios[mergedFirst ? 'mergedFirst' : 'unmergedFirst'].push(result.merged / result.unmerged);
+    }
+    session.textures.forEach(texture => texture.destroy());
+    timing.querySet.destroy();
+    timing.resolve.destroy();
+    timing.readback.destroy();
+    const ratioUnmergedFirst = median(ratios.unmergedFirst);
+    const ratioMergedFirst = median(ratios.mergedFirst);
+    return {
+      models: config.models, layers: layerCount, stages: pipelines.length,
+      unmergedMs: median(unmerged), mergedMs: median(merged),
+      ratio: median(unmerged.map((value, index) => merged[index] / value)),
+      ratioUnmergedFirst, ratioMergedFirst,
+      // Whichever chain runs second looks faster, so the two orders bracket the
+      // real effect; their geometric mean cancels the position discount.
+      ratioCorrected: Math.sqrt(ratioUnmergedFirst * ratioMergedFirst),
+      positionBias: Math.sqrt(ratioUnmergedFirst / ratioMergedFirst),
+      errors: gpu.errors.splice(0),
+    };
+  }
+
+  globalThis.cunnyBench = { runBench, runLayerBench, runPassMergeBench, qualityCheck, getGpu };
 })();

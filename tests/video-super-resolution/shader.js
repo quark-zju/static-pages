@@ -15,6 +15,12 @@
     tile: 'auto',
     // 'flat' is the shipped i % tileArea loop, 'nested' walks rows and columns.
     tileLoop: 'flat',
+    // 'shared' declares one constant per tap and output and reuses it for
+    // every pixel of the thread, 'inline' repeats the literal per pixel.
+    constants: 'shared',
+    // Output lanes handled by this shader, so a layer can be split across
+    // several dispatches with fewer accumulators per thread.
+    laneRange: undefined,
   };
 
   function resolveOptions(options = {}) {
@@ -42,7 +48,7 @@
     const {
       format, workgroupX, workgroupY, coarsenX, coarsenY,
       tileWidth, tileHeight, tileArea, threads, pixelsPerThread,
-      tile: tileMode, tileLoop,
+      tile: tileMode, tileLoop, constants: constantMode, laneRange,
     } = resolveOptions(options);
     const [inX, inY] = inputScale ?? [1, 1];
     const luma = !inputScale;
@@ -50,6 +56,10 @@
     const outputs = outX * outY;
     const coefficientsPerTap = luma ? 4 : 16;
     const kernelType = luma ? 'vec4h' : 'mat4x4h';
+    const [laneFrom, laneTo] = laneRange ?? [0, outputs];
+    if (!(laneFrom >= 0 && laneTo <= outputs && laneFrom < laneTo)) {
+      throw new Error(`invalid lane range ${laneFrom}..${laneTo} for ${outputs} outputs`);
+    }
     // Tile caching pays off for the luma pass and wider feature packs.
     const useTile = tileMode === 'always' || (tileMode === 'auto' && (luma || inputs >= 6));
     const biasOffset = inputs * 9 * outputs * coefficientsPerTap;
@@ -78,7 +88,7 @@
 
     const lines = [];
     for (const { suffix } of pixels) {
-      for (let lane = 0; lane < outputs; lane++) lines.push(`var r${lane}${suffix} = vec4h(0.0);`);
+      for (let lane = laneFrom; lane < laneTo; lane++) lines.push(`var r${lane}${suffix} = vec4h(0.0);`);
     }
     for (let group = 0; group < inputs; group++) {
       // Preserve the accumulation order used in the packed model.
@@ -94,11 +104,15 @@
             : `loadFeature(pixel${suffix}, size, vec2i(${x}, ${y}), vec2i(${lane % inX}, ${Math.floor(lane / inX)}))`;
           lines.push(`let value${index}${suffix} = ${sample};`);
         }
-        for (let output = 0; output < outputs; output++) {
+        for (let output = laneFrom; output < laneTo; output++) {
           const offset = (index * outputs + output) * coefficientsPerTap;
           const kernel = coefficients(offset, coefficientsPerTap);
           if (pixelsPerThread === 1) {
             lines.push(`r${output} += ${kernelType}(${kernel}) * value${index};`);
+          } else if (constantMode === 'inline') {
+            for (const { suffix } of pixels) {
+              lines.push(`r${output}${suffix} += ${kernelType}(${kernel}) * value${index}${suffix};`);
+            }
           } else {
             // One constant per tap and output, reused by every pixel of the thread.
             lines.push(`let k${index}_${output} = ${kernelType}(${kernel});`);
@@ -112,7 +126,7 @@
 
     for (const { dx, dy, suffix } of pixels) {
       lines.push(`let outBase${suffix} = pixel${suffix} * vec2i(${outX}, ${outY});`);
-      for (let lane = 0; lane < outputs; lane++) {
+      for (let lane = laneFrom; lane < laneTo; lane++) {
         let value = `r${lane}${suffix} + vec4h(${coefficients(biasOffset + lane * 4, 4)})`;
         if (mode === 0x4000) value = `clamp(${value}, vec4h(0.0), vec4h(1.0))`;
         if (mode === 0x3c00) value = `max(${value}, vec4h(0.0))`;
@@ -172,7 +186,7 @@
         let origin = pixel - ${coarsenX === 1 && coarsenY === 1 ? 'vec2i(localId.xy)' : `vec2i(i32(localId.x) * ${coarsenX}, i32(localId.y) * ${coarsenY})`} - 1;${laneLoop}
         workgroupBarrier();
         let base = ${coarsenX === 1 && coarsenY === 1 ? `localId.y * ${tileWidth}u + localId.x`
-    : `${coarsenY === 1 ? `i32(localId.y) * ${tileWidth}u` : `i32(localId.y) * ${coarsenY} * ${tileWidth}u`} + ${coarsenX === 1 ? 'i32(localId.x)' : `i32(localId.x) * ${coarsenX}`}`};` : ''}
+    : `localId.y * ${coarsenY * tileWidth}u + localId.x${coarsenX === 1 ? '' : ` * ${coarsenX}u`}`};` : ''}
         if (${pixelsPerThread === 1 ? 'any' : 'all'}(pixel >= size)) { return; }
         ${pixelDeclarations}${lines.join('\n        ')}
       }
