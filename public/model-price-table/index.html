@@ -305,30 +305,27 @@
       return cols;
     }
 
-    function formatNumber(value) {
+    const unitPriceFormatter = new Intl.NumberFormat('en-US', {
+      useGrouping: false,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 20
+    });
+
+    function formatValue(value, alignLeft = false, formatNumeric = (n) => n.toFixed(2)) {
       if (value === null || value === undefined || Number.isNaN(value)) {
         return '<span class="muted">-</span>';
       }
-      return Number(value).toFixed(2);
-    }
-
-    function formatValue(value, alignLeft = false) {
-      if (value === null || value === undefined) {
-        return '<span class="muted">-</span>';
-      }
       if (typeof value === 'number') {
-        return formatNumber(value);
+        return formatNumeric(value);
       }
       if (typeof value === 'object') {
         const entries = Object.entries(value);
         if (entries.length === 0) {
           return '<span class="muted">-</span>';
         }
-        // Recurse so a nested object renders as a label plus its own stacked breakdown instead
-        // of falling through to formatNumber and printing NaN.
         return `<span class="stack ${alignLeft ? 'left' : ''}">` +
           entries.map(([k, v]) =>
-            `<span class="stack-item"><span class="key">${k}:</span>${formatValue(v, alignLeft)}</span>`).join('') +
+            `<span class="stack-item"><span class="key">${k}:</span>${formatValue(v, alignLeft, formatNumeric)}</span>`).join('') +
           '</span>';
       }
       return String(value);
@@ -619,10 +616,10 @@
         return `
           <tr>
             <td class="model">${formatValue(row.model, true)}</td>
-            <td>${formatValue(row.unit.input)}</td>
-            <td>${formatValue(row.unit.cached_read)}</td>
-            <td>${formatValue(row.unit.cached_write)}</td>
-            <td>${formatValue(row.unit.output)}</td>
+            <td>${formatValue(row.unit.input, false, unitPriceFormatter.format)}</td>
+            <td>${formatValue(row.unit.cached_read, false, unitPriceFormatter.format)}</td>
+            <td>${formatValue(row.unit.cached_write, false, unitPriceFormatter.format)}</td>
+            <td>${formatValue(row.unit.output, false, unitPriceFormatter.format)}</td>
             ${estCells}
             <td>${formatValue(row.est.total)}</td>
             ${notesCell}
