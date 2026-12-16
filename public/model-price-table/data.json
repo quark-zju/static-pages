@@ -23,7 +23,7 @@
         "cached_write": null,
         "output": 7.50
       },
-      "notes": "仅 implicit caching（不支持 explicit caching，故无 cache write 单独收费；Vertex 侧 2027-01-12 起将按 1.875 计 cache write）；无 cache storage 费用；完整 1M 上下文统一计价，无长上下文附加档；input/output 与 3.8 Flash 标准价持平，cache read 为其一半"
+      "notes": "目前仅 implicit caching，无 cache write 或 cache storage 单独收费；Gemini API 2027-01-12 起按 input 1.25 倍（1.875）收取 cache write 费用；完整 1M 上下文统一计价"
     },
     {
       "model": "Gemini 4 Carbon",
@@ -33,10 +33,10 @@
         "cached_write": null,
         "output": 20.00
       },
-      "notes": "仅 implicit caching（不支持 explicit caching，故无 cache write 单独收费）；完整 1M 上下文统一计价，无长上下文附加档；按 2026-12-01 起的标准价记录，未采用 2026-11-30 前促销价 input 2.00 / output 10.00；另有非全球区域加价（input 4.40 / output 22.00）未计入"
+      "notes": "目前仅 implicit caching，无 cache write 单独收费；Gemini API 2027-01-12 起按 input 1.25 倍（5.00）收取 cache write 费用；完整 1M 上下文统一计价；按全球标准价记录"
     },
     {
-      "model": "GLM-5.3",
+      "model": "GLM-5.4",
       "unit_price_usd_per_1m_tokens": {
         "input": 1.40,
         "cached_read": 0.26,
@@ -63,17 +63,17 @@
         "cached_write": null,
         "output": 4.25
       },
-      "notes": "自动 prompt caching（无 write 单独收费）；Meta Model API 公开预览价"
+      "notes": "自动 prompt caching（无 write 单独收费）；Meta Model API 标准价"
     },
     {
-      "model": "Muse Spark 1.3 Contributor",
+      "model": "Muse Ember 1.1",
       "unit_price_usd_per_1m_tokens": {
-        "input": 0.10,
+        "input": 0.07,
         "cached_read": 0.002,
         "cached_write": null,
-        "output": 0.20
+        "output": 0.35
       },
-      "notes": "自动 prompt caching（无 write 单独收费）；使用此档位即允许 Meta 使用 prompts 和 completions 改进其产品"
+      "notes": "自动 prompt caching（无 write 单独收费）；完整 1M 上下文无长上下文附加价；按 2026-12-16 起的 Meta Model API 标准价"
     },
     {
       "model": "Muse Wonder 1.0",
@@ -116,7 +116,7 @@
       "notes": "显式 cache write/read 收费；完整 1M 上下文统一计价"
     },
     {
-      "model": "DeepSeek V4.1 Flash",
+      "model": "DeepSeek V4.1 Flash 1214",
       "unit_price_usd_per_1m_tokens": {
         "input": 0.15,
         "cached_read": 0.003,
@@ -126,14 +126,14 @@
       "notes": "自动 cache（无 write 单独收费）；按官方 off-peak 价格，peak 时段价格为两倍；API 模型名 deepseek-flash"
     },
     {
-      "model": "LongCat-2.0",
+      "model": "LongCat-2.5",
       "unit_price_usd_per_1m_tokens": {
         "input": 0.30,
         "cached_read": 0.006,
         "cached_write": null,
         "output": 1.20
       },
-      "notes": "自动 cache（无 write 单独收费）；按官方 API Pay-As-You-Go 限时折扣价，原价 input 0.75 / cached 0.015 / output 2.95"
+      "notes": "自动 cache（无 write 单独收费）；按官方 API Pay-As-You-Go 限时折扣价"
     },
     {
       "model": "Kimi K3.1 Pro",
@@ -149,14 +149,14 @@
       "notes": "cache write 按 TTL 分档（5m / 1h）单独收费；完整 1,048,576 上下文统一计价；3.1 Pro 较 K3 降价（input 3.00 降至 2.00、output 15.00 降至 10.00）"
     },
     {
-      "model": "MiMo-V2.5 Pro",
+      "model": "MiMo-V2.6 Pro",
       "unit_price_usd_per_1m_tokens": {
         "input": 0.435,
         "cached_read": 0.0036,
         "cached_write": null,
         "output": 0.87
       },
-      "notes": "自动 cache（无 write 单独收费）；按 2026-05-27 官宣永久降价口径（不再区分输入长度）"
+      "notes": "自动 cache（无 write 单独收费）；按小米海外实时 API 定价，与 V2.5 Pro 同价"
     },
     {
       "model": "GPT-6.2 Sol",
@@ -176,13 +176,16 @@
       "unit_price_usd_per_1m_tokens": {
         "input": { "<=272K": 0.10, ">272K": 0.20 },
         "cached_read": { "<=272K": 0.01, ">272K": 0.02 },
-        "cached_write": { "<=272K": 0.125, ">272K": 0.25 },
+        "cached_write": {
+          "<=272K": { "30min": 0.125, "12hour": 0.25 },
+          ">272K": { "30min": 0.25, "12hour": 0.50 }
+        },
         "output": { "<=272K": 0.50, ">272K": 0.75 }
       },
-      "notes": "cache write 按 input 1.25 倍收费；input 超过 272K 时整次请求均按长上下文档计费"
+      "notes": "cache write 分 30 分钟（input 1.25 倍）与 12 小时（input 2.5 倍）两档保留期；input 超过 272K 时整次请求均按长上下文档计费"
     },
     {
-      "model": "GPT-6.2 Astra",
+      "model": "GPT-6.3 Astra",
       "unit_price_usd_per_1m_tokens": {
         "input": { "<=272K": 8.00, ">272K": 16.00 },
         "cached_read": { "<=272K": 0.40, ">272K": 0.80 },
@@ -192,7 +195,7 @@
         },
         "output": { "<=272K": 40.00, ">272K": 60.00 }
       },
-      "notes": "cache write 分 30 分钟（input 1.25 倍）与 12 小时（input 2.5 倍）两档保留期；input 超过 272K 时整次请求均按长上下文档计费；6.2 Astra 起降价，input 10.00 降至 8.00、output 50.00 降至 40.00"
+      "notes": "cache write 分 30 分钟（input 1.25 倍）与 12 小时（input 2.5 倍）两档保留期；input 超过 272K 时整次请求均按长上下文档计费；6.3 Astra 与 6.2 Astra 标准价相同"
     },
     {
       "model": "Claude Opus 5.5",
