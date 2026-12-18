@@ -2,10 +2,6 @@
 
 基于 Algorithmica 的 `ed1945c` 版英文源文件。下列路径均相对于 `content/english/`，数字是英文 Markdown 的行号。阅读器中的“译注”与此表共用同一份数据。这里记录翻译时发现的问题，未对全书做逐项事实审查。遇到原文错误时，优先保留原式供对照，译文已纠正的地方另作说明。
 
-## 待定位的线索
-
-- `hpc/number-theory/cryptography.md`（密码学草稿）。翻译时曾提示可能存在历史叙述和技术细节方面的错误，未指出具体段落或原句。尚未核实，暂不计入编号勘误。
-
 ## 已定位的条目
 
 ### 01 · 明确错误 · CPU 周期总数
@@ -72,3 +68,28 @@
 `hpc/arithmetic/errors.md:24`
 
 单精度下，2²⁴ 之后紧邻的可表示数是 2²⁴ + 2。两者的中点才是 2²⁴ + 1。原文将中点写成了右端点，中文已纠正。
+
+### 14 · 需补充背景 · RSA 公钥指数
+`hpc/number-theory/cryptography.md:15`
+
+原稿把 e = 3 描述为通常的选取方式。以 [OpenSSL 3.4 的 RSA 密钥生成选项](https://docs.openssl.org/3.4/man1/openssl-genpkey/#rsa-key-generation-options)为例，默认公钥指数为 65537。读者不宜把草稿中的示例当作配置建议。
+
+### 15 · 明确错误 · RSA 解密指数与取模
+`hpc/number-theory/cryptography.md:19`
+
+原稿在解密式左边误写了公钥指数 e，同时省略了取模。对于整数代表元，RSA 加密原语计算 c = mᵉ mod n，解密原语计算 m = cᵈ mod n，其中 d 是私钥指数。完整的加密方案还包含消息编码等步骤。参见 [RFC 8017 §5.1](https://www.rfc-editor.org/rfc/rfc8017#section-5.1)。
+
+### 16 · 需补充背景 · HTTPS 中的密钥协商
+`hpc/number-theory/cryptography.md:25`
+
+第 23～25 行和第 39 行容易让人以为浏览器总是先用 RSA 传送密钥，再用 AES 加密。TLS 1.3 已移除静态 RSA 密钥交换。以常见的证书握手为例，双方可通过临时 Diffie–Hellman 密钥交换建立共享秘密，服务器则用证书和签名证明身份。RSA 仍可用于签名。参见 [RFC 8446 §1.2](https://www.rfc-editor.org/rfc/rfc8446#section-1.2) 和 [§4.4.3](https://www.rfc-editor.org/rfc/rfc8446#section-4.4.3)。
+
+### 17 · 明确错误 · AES 密钥长度
+`hpc/number-theory/cryptography.md:63`
+
+原文的 196 位应为 192 位。[NIST FIPS 197](https://csrc.nist.gov/pubs/fips/197/final) 规定的三种 AES 密钥长度为 128、192 和 256 位。这里仅核对算法规格，原稿未写完的审批条件仍待考证。
+
+### 18 · 需补充背景 · 量子计算实验的历史记录
+`hpc/number-theory/cryptography.md:67`
+
+原稿提到的 4,088,459 可追溯到 [Dash 等人 2018 年的论文](https://arxiv.org/abs/1805.10478)。论文报告的是特定整数的精确搜索实验。它不能单独证明截至 2019 年的最高纪录，也不能据此推断通用肖尔算法的实验规模。

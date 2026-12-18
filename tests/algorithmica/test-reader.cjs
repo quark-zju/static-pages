@@ -35,12 +35,13 @@ for(const t of templates){
  for(const detail of c.querySelectorAll('details[id^="note"]')){
   const n=+detail.id.slice(4)
   const src=fs.readFileSync(path.join(process.argv[2]||path.join(book,'content/english'),t.id+(t.id.endsWith('/gpu')?'/_index.en':'')+'.md'),'utf8')
-  const first=src.split('\n')[n-1].trim().split(/[ $\\]/)[0]
+  const first=src.split('\n')[n-1].trim().replace(/^\d+\.\s+/, "").replace(/^\[/, "").split(/[ $\\]/)[0]
   const target=detail.nextElementSibling.textContent.trim()
   if(first.length>1)assert(target.includes(first),t.id+':'+n+' '+target.slice(0,65))
   notes++
  }
 }
 assert.equal(notes,(fs.readFileSync(path.join(book,'errata.md'),'utf8').match(/^### /gm)||[]).length)
+assert.deepEqual([...anchors], [], 'Unresolved reader anchors')
 console.log({pages:templates.length-1,notes,pairs,imgs,remote:[...remote],anchors:[...anchors]})
 w.close()
