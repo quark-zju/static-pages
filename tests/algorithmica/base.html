@@ -1,0 +1,50 @@
+<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Algorithmica · 现代硬件上的算法</title><link rel=stylesheet href="math/katex.min.css"><style>
+*{box-sizing:border-box}body{margin:0;background:#fcfbf7;color:#203037;font:18px/1.9 system-ui}header{position:sticky;top:0;z-index:5;background:#fcfbf7fa;border-bottom:1px solid #ddd;padding:12px 4%;display:flex;align-items:center;gap:10px}strong{color:#116559}header strong{font: bold 22px Georgia;margin-right:auto}button,select{background:white;border:1px solid #ced7d3;padding:7px;border-radius:7px;color:#17554b}nav{position:fixed;top:62px;bottom:0;width:265px;background:#f1f2ec;padding:20px;overflow:auto;z-index:4}nav a[hidden]{display:none}nav a{display:block;padding:5px;font-size:15px}a{color:#096d65;text-underline-offset:4px}nav a{text-decoration:none}nav a:hover,.active{background:#dceae1}main{margin:auto;max-width:780px;padding:32px 22px 160px}h1,h2,h3{line-height:1.4}pre,table,eqn,.katex-display{display:block;overflow:auto}pre{padding:16px;background:#162e36;color:#f2f7f5;font:15px/1.6 monospace}img{max-width:100%}td,th{padding:6px;border:1px solid #ddd}.pair{position:relative}.pair>[lang=en]{display:none}.en [lang=zh]{display:none}.en [lang=en],.both [lang=en],.peek .pair.open>[lang=en]{display:block}.both [lang=en],.peek [lang=en]{color:#50656b;font:17px/1.65 Georgia}.peek .pair{cursor:pointer;border-left:2px solid transparent;padding-left:10px}.peek .pair:hover{border-color:#14796a}
+@media(hover:hover){.peek .pair:hover>[lang=en]{display:block;position:absolute;bottom:100%;left:0;right:0;background:white;box-shadow:0 5px 28px #1233;padding:10px 20px;z-index:2;max-height:38vh;overflow:auto}.peek .pair.low:hover>[lang=en]{bottom:auto;top:100%}.peek .pair.open:hover>[lang=en]{position:static;box-shadow:none}}
+html{scroll-padding-top:90px}
+body{overflow-wrap:anywhere}
+nav{box-shadow:5px 12px 20px #142e3712;width:min(90vw,335px)}
+nav .chapter{font-weight:700;margin-top:14px;border-top:1px solid #cad8d1;padding-top:12px}
+nav .item{padding-left:19px}
+nav input{font-size:16px;padding:9px;border-radius:6px;border:1px solid #bdd1cd;width:100%;margin-bottom:12px}
+details{margin:14px 0;background:#fff2da;border-left:3px solid #bd7527;font-size:15px;padding:8px 14px}
+summary{color:#794713;cursor:pointer}
+small,footer{color:#657370;font-size:15px}
+footer{margin-top:4em;border-top:1px solid #ccc;padding-top:20px}
+code{font-size:.9em}p code,li code{background:#e9eee9;border-radius:3px;padding:1px 4px}pre code{background:none!important}
+body .pair.open>[lang=en]{overflow:auto}
+body.peek{color:inherit}
+@media(max-width:610px){header strong{font-size:15px}header{gap:5px;padding:10px 3%}select{max-width:46vw}main{font-size:17px;padding-top:16px}h1{font-size:1.7em}}
+@media(min-width:1450px) and (hover:hover){.peek .pair:not(.open):hover>[lang=en]{top:0;bottom:auto;left:100%;right:auto;width:calc(50vw - 403px);max-height:55vh}.peek .pair:not(.open):hover:not(.low)>[lang=en]{bottom:0;top:auto}}
+@media print{header,nav,footer{display:none}main{max-width:none}}
+figure{margin:2em 0;text-align:center}figcaption{font-size:15px;color:#56615f}span[id]{display:block}eq{font-size:.95em}img{max-height:75vh;object-fit:contain}pre{overflow-wrap:normal}header select,header button{cursor:pointer}summary{font-weight:600}main .pair.open>[lang=en]{padding:8px 14px;background:#eef2ef}
+</style><header><button id=menu>目录</button><strong>Algorithmica</strong><a href="#errata" style="font-size:14px">勘误</a><select id=mode aria-label="阅读模式"><option value=peek>中文 · 悬停看原文</option><option value=both>英中对照</option><option value=zh>纯中文</option><option value=en>English</option></select></header><nav hidden><input type=search placeholder="查找文章" aria-label="查找文章">NAV</nav><main></main>SECTIONS<script>
+const nav=document.querySelector('nav'),main=document.querySelector('main'),sel=document.querySelector('select'),query=nav.querySelector('input'),links=[...nav.querySelectorAll('a')]
+document.querySelector('#menu').onclick=()=>{nav.hidden=!nav.hidden;if(!nav.hidden)query.focus()}
+query.oninput=()=>links.forEach(a=>a.hidden=!a.textContent.toLowerCase().includes(query.value.toLowerCase()))
+nav.onclick=e=>{if(e.target.closest('a'))nav.hidden=true}
+sel.onchange=()=>{
+ const focus=[...main.children].find(el=>el.getBoundingClientRect().bottom>85)
+ const y=focus?.getBoundingClientRect().top
+ main.className=sel.value
+ if(focus)scrollBy(0,focus.getBoundingClientRect().top-y)
+ try{localStorage.mode=sel.value}catch{}
+}
+try{sel.value=localStorage.mode||'peek'}catch{}sel.onchange()
+function show(){
+ let [page,anchor]=decodeURI(location.hash.slice(1)).split('~')
+ let t=document.getElementById(page||'hpc')
+ if(t?.tagName!=='TEMPLATE')t=document.getElementById('hpc')
+ main.replaceChildren(t.content.cloneNode(true))
+ nav.hidden=true
+ for(let a of links)a.classList.toggle('active',a.hash==='#'+t.id)
+ document.title=(main.querySelector('h1:last-child')?.textContent||'')+' · Algorithmica'
+ const el=anchor&&document.getElementById(anchor)
+ if(el){if(el.tagName==='DETAILS')el.open=true;el.scrollIntoView()}else scrollTo(0,0)
+}
+onhashchange=show;show()
+main.onmouseover=e=>{let x=e.target.closest('.pair');if(x)x.classList.toggle('low',x.getBoundingClientRect().top<innerHeight*.4+70)}
+main.onclick=e=>{nav.hidden=true;if(!e.target.closest('a')&&!getSelection().toString())e.target.closest('.pair')?.classList.toggle('open')}
+main.onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('.pair'))e.target.click()}
+document.onkeydown=e=>{if(e.key==='Escape')nav.hidden=true}
+</script></html>
