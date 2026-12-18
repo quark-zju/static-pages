@@ -4,5 +4,11 @@
     "katex": "^0.19.1",
     "markdown-it": "^15.1.0",
     "markdown-it-texmath": "^1.0.0"
+  },
+  "name": "algorithmica-reader",
+  "scripts": {
+    "build": "node build.cjs",
+    "check": "node check.cjs --complete",
+    "test": "npm run check && npm run build && node test-reader.cjs && node --test prose.test.cjs"
   }
 }
