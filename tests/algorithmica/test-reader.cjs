@@ -3,11 +3,15 @@ const book=path.resolve(__dirname,'../../public/books/algorithmica')
 const {window:w}=new JSDOM(fs.readFileSync(path.join(book,'index.html'),'utf8'),{runScripts:'dangerously',url:'https://reader.invalid/',beforeParse(win){win.scrollTo=win.scrollBy=win.Element.prototype.scrollIntoView=()=>{}}})
 const d=w.document,main=d.querySelector('main'),sel=d.querySelector('select'),templates=[...d.querySelectorAll('template')]
 assert(main.querySelector('h1'))
-for(const mode of ['zh','en','both','peek']){
+assert.equal(sel.value,'click')
+const pair=main.querySelector('.pair')
+for(const mode of ['click','hover','zh','en','both']){
  sel.value=mode;sel.dispatchEvent(new w.Event('change'));assert.equal(main.className,mode)
+ pair.click()
+ assert.equal(pair.classList.contains('open'),['click','hover'].includes(mode))
+ pair.click()
+ assert(!pair.classList.contains('open'))
 }
-let pair=main.querySelector('.pair')
-pair.click();assert(pair.classList.contains('open'));pair.click();assert(!pair.classList.contains('open'))
 d.getElementById('menu').click();assert.equal(d.querySelector('nav').hidden,false)
 const targets=new Set(templates.map(t=>t.id)),remote=new Set(),anchors=new Set()
 let notes=0,pairs=0,imgs=0
