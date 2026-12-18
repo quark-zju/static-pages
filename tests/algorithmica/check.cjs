@@ -14,6 +14,16 @@ function inspect(file){
   result.structure.push(t.type+' '+t.tag)
   const start=Object.fromEntries(Object.entries(result).map(([k,v])=>[k,v.length]))
   for(const child of [t,...(t.children||[])]){
+   // The book proposal uses a plain fenced block for its numbered outline.
+   if(child.type==='fence'&&!child.info&&file.endsWith('/hpc/_index.md')&&child.content.startsWith('0. ')){
+    const outline=child.content.trimEnd().split('\n').map(line=>{
+     const m=line.match(/^( *\(?(?:\d+\.)+ )(.+?)(\)?)$/)
+     if(!m||file.startsWith(zh+'/')&&!/[一-龥]/.test(m[2]))throw Error('Invalid outline entry: '+line)
+     return m[1]+m[3]
+    })
+    result.code.push('outline|'+outline.join('\n'))
+    continue
+   }
    if(['fence','code_block','code_inline'].includes(child.type))result.code.push(child.info+'|'+child.content.trimEnd())
    if(child.type.startsWith('math'))result.math.push(child.content.trim())
    if(child.type==='link_open')result.links.push(child.attrGet('href'))
