@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Imperial selection to metric
 // @namespace    quark.scratch
-// @version      1.0.1
-// @description  Show metric lengths beside selected imperial dimensions
+// @version      1.1.0
+// @description  Convert selected lengths, US volumes, weights and Fahrenheit temperatures to metric
 // @updateURL    https://s.0x1e31.net/userscripts/imperial-selection.user.js
 // @downloadURL  https://s.0x1e31.net/userscripts/imperial-selection.user.js
 // @match        https://homedepot.com/*
@@ -31,7 +31,56 @@
     return Number(text);
   }
 
+  // Unqualified volumes on these US stores use US customary measures.
+  const volumes = [
+    [/^(?:fl\.?\s*oz|fluid\s*ounces?)$/, 29.5735295625],
+    [/^(?:tsp|teaspoons?)$/, 4.92892159375],
+    [/^(?:tbsp|tbs|tablespoons?)$/, 14.78676478125],
+    [/^cups?$/, 236.5882365],
+    [/^(?:pt|pints?)$/, 473.176473],
+    [/^(?:qt|quarts?)$/, 946.352946],
+    [/^(?:gal|gallons?)$/, 3785.411784],
+  ];
+  const weights = [
+    [/^(?:oz|ounces?)$/, 28.349523125],
+    [/^(?:lbs?|pounds?)$/, 453.59237],
+  ];
+  const quantity = new RegExp('^(' + number + ')\\s*([a-z].*)$', 'i');
+  const temperature = new RegExp('^([+−-]?)(' + number + ')\\s*(?:°\\s*|degrees?\\s+)?(?:f|fahrenheit|℉)$', 'i');
+
+  function format(value, label) {
+    return Number(value.toPrecision(5)) + ' ' + label;
+  }
+
   function convert(text) {
+    const input = text.trim();
+    const temp = input.match(temperature);
+    if (temp) {
+      const f = parseNumber(temp[2]) * (/[-−]/.test(temp[1]) ? -1 : 1);
+      return Number.isFinite(f) ? format((f - 32) * 5 / 9, '°C') : null;
+    }
+
+    const single = input.match(quantity);
+    if (single) {
+      const value = parseNumber(single[1]);
+      if (!Number.isFinite(value)) return null;
+      const name = single[2].toLowerCase().replace(/\.(?=\s|$)/g, '').replace(/\s+/g, ' ');
+      const volume = volumes.find(([pattern]) => pattern.test(name.replace(/^u\.?s\.?\s+/, '')));
+      if (volume) {
+        const ml = value * volume[1];
+        return ml >= 1000 ? format(ml / 1000, 'L') : format(ml, 'mL');
+      }
+      const weight = weights.find(([pattern]) => pattern.test(name));
+      if (weight) {
+        const grams = value * weight[1];
+        return grams >= 1000 ? format(grams / 1000, 'kg') : format(grams, 'g');
+      }
+    }
+
+    return convertDimensions(input);
+  }
+
+  function convertDimensions(text) {
     let rest = text.trim();
     const results = [];
     while (rest) {
@@ -45,7 +94,7 @@
         /^(?:yd|yard|yards)$/.test(name) ? 914.4 : 1609344;
       const mm = value * factor;
       const [scaled, label] = mm >= 1000000 ? [mm / 1000000, 'km'] : mm >= 1000 ? [mm / 1000, 'm'] : mm >= 100 ? [mm / 10, 'cm'] : [mm, 'mm'];
-      results.push(`${Number(scaled.toPrecision(5))} ${label}`);
+      results.push(format(scaled, label));
       rest = rest.slice(match[0].length).trim();
       if (!rest) break;
       const join = rest.match(separator);
