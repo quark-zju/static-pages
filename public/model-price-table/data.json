@@ -33,7 +33,7 @@
         "cached_write": null,
         "output": 15.00
       },
-      "notes": "目前仅 implicit caching，无 cache write 单独收费；Gemini API 2027-01-12 起按 input 1.25 倍（5.00）收取 cache write 费用；完整 1M 上下文统一计价；按全球标准价记录"
+      "notes": "目前仅 implicit caching，无 cache write 单独收费；Gemini API 2027-01-12 起按 input 1.25 倍（3.75）收取 cache write 费用；完整 1M 上下文统一计价；按全球标准价记录"
     },
     {
       "model": "GLM-5.4",
