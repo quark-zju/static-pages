@@ -16,7 +16,7 @@
       "notes": "自动 prompt caching（无 write 单独收费）；单一价，不再按 512K 输入长度分档；M4 无折扣，较 M3 的永久五折价（input 0.30 / output 1.20）明显更贵"
     },
     {
-      "model": "Gemini 4 Hydrogen",
+      "model": "Gemini 4 Helium",
       "unit_price_usd_per_1m_tokens": {
         "input": 1.50,
         "cached_read": 0.075,
