@@ -26,7 +26,7 @@
       "notes": "目前仅 implicit caching，无 cache write 或 cache storage 单独收费；Gemini API 2027-01-12 起按 input 1.25 倍（1.875）收取 cache write 费用；完整 1M 上下文统一计价"
     },
     {
-      "model": "Gemini 4 Carbon",
+      "model": "Gemini 4 Neon",
       "unit_price_usd_per_1m_tokens": {
         "input": 4.00,
         "cached_read": 0.20,
