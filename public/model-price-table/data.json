@@ -86,14 +86,14 @@
       "notes": "自动 prompt caching（无 write 单独收费）；完整 1M 上下文无长上下文附加价；Meta Model API 标准价；同系列 muse-wonder-full-1.0 仅随 Muse Code 订阅提供，无按 token 定价故未列入"
     },
     {
-      "model": "Grok 4.7",
+      "model": "Grok 5 Beta",
       "unit_price_usd_per_1m_tokens": {
-        "input": { "<200K": 2.00, ">=200K": 4.00 },
-        "cached_read": { "<200K": 0.50, ">=200K": 1.00 },
+        "input": { "<256K": 2.00, ">=256K": 4.00 },
+        "cached_read": { "<256K": 0.20, ">=256K": 0.40 },
         "cached_write": null,
-        "output": { "<200K": 6.00, ">=200K": 12.00 }
+        "output": { "<256K": 6.00, ">=256K": 12.00 }
       },
-      "notes": "自动 prompt caching（无 write 单独收费）；prompt 达到 200K 时整次请求均按高价档计费；官方 API 价格"
+      "notes": "自动 prompt caching（无 write 单独收费）；prompt 达到 256K 时整次请求均按高价档计费；官方 API 原价（不含 Beta 期间的五折优惠）"
     },
     {
       "model": "Qwen4 Max",
